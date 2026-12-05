@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  const CACHE_VERSION = 'satcontact-v25';
+  const CACHE_VERSION = 'satcontact-v27';
 
   if ('serviceWorker' in navigator) {
     var swController = navigator.serviceWorker.controller;
