@@ -21,26 +21,58 @@
     console.warn('tle.js: Worker недоступен, орбиты будут считаться в основном потоке', e);
   }
 
+  // Alpha-5: номера 100000+ пишутся в TLE буквой и четырьмя цифрами (A0057 = 100057), букв I и O нет
+  const ALPHA5_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+
   /**
-   * Парсинг TLE: текст → Map<NoradId, { line1, line2, satrec }>
-   * NORAD ID из второй строки TLE, символы 3–7 (индексы 2–6)
+   * Номер NORAD из поля TLE (5 знаков) строкой цифр: '34810' → '34810', 'A0057' → '100057'.
+   * Пустая строка — поле не номер. Копия — в tle-worker.js.
+   */
+  function parseCatalogNumber(field) {
+    const f = (field || '').trim();
+    if (/^[0-9]+$/.test(f)) return String(parseInt(f, 10));
+    const m = /^([A-HJ-NP-Z])([0-9]{4})$/.exec(f.toUpperCase());
+    if (m) return String((ALPHA5_LETTERS.indexOf(m[1]) + 10) * 10000 + parseInt(m[2], 10));
+    return '';
+  }
+
+  /**
+   * Эпоха набора из первой строки TLE (знаки 19–32: год и день года с долей) в мс UTC
+   */
+  function parseEpochMs(line1) {
+    const yy = parseInt(line1.substring(18, 20), 10);
+    const doy = parseFloat(line1.substring(20, 32));
+    if (isNaN(yy) || isNaN(doy)) return null;
+    const year = yy < 57 ? 2000 + yy : 1900 + yy;
+    return Date.UTC(year, 0, 1) + (doy - 1) * 86400000;
+  }
+
+  /**
+   * Парсинг TLE: текст → Map<NoradId, { line1, line2, satrec, epochMs }>
+   * NORAD ID из второй строки TLE, символы 3–7 (индексы 2–6), цифрами или Alpha-5.
+   * Строки-имена и пустые строки пропускаются. Копия — в tle-worker.js.
    */
   function parseTle(text) {
     const map = new Map();
-    const lines = (text || '').trim().split(/\r?\n/).filter(Boolean);
+    const lines = (text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
 
-    for (let i = 0; i + 1 < lines.length; i += 2) {
-      const line1 = lines[i].trim();
-      const line2 = lines[i + 1].trim();
+    let i = 0;
+    while (i + 1 < lines.length) {
+      const line1 = lines[i];
+      const line2 = lines[i + 1];
 
-      if (line1.charAt(0) !== '1' || line2.charAt(0) !== '2') continue;
+      if (line1.substring(0, 2) !== '1 ' || line2.substring(0, 2) !== '2 ') {
+        i += 1;
+        continue;
+      }
+      i += 2;
 
-      const noradId = line2.substring(2, 7).trim();
+      const noradId = parseCatalogNumber(line2.substring(2, 7));
       if (!noradId) continue;
 
       try {
         const satrec = window.satellite.twoline2satrec(line1, line2);
-        map.set(noradId, { line1, line2, satrec });
+        map.set(noradId, { line1, line2, satrec, epochMs: parseEpochMs(line1) });
       } catch (e) {
         console.warn('tle.js: не удалось распарсить TLE для NORAD', noradId, e);
       }
@@ -100,6 +132,76 @@
       lon: window.satellite.degreesLong(positionGd.longitude),
       height: positionGd.height // км, для footprint
     };
+  }
+
+  /**
+   * Подспутниковая точка: { lat, lon, height } (градусы, км) или null, если расчёт не дал
+   * положения (например, спутник сошёл с орбиты). Наблюдатель не нужен.
+   */
+  function computeSubpoint(tleData, date) {
+    if (!tleData || !window.satellite) return null;
+    let pv;
+    try {
+      pv = window.satellite.propagate(tleData.satrec, date);
+    } catch (e) {
+      return null;
+    }
+    const p = pv && pv.position;
+    if (!p || !isFinite(p.x) || !isFinite(p.y) || !isFinite(p.z)) return null;
+    const gd = window.satellite.eciToGeodetic(p, window.satellite.gstime(date));
+    const lon = window.satellite.degreesLong(gd.longitude);
+    const lat = window.satellite.degreesLat(gd.latitude);
+    if (!isFinite(lon) || !isFinite(lat)) return null;
+    return { lat: lat, lon: lon, height: gd.height };
+  }
+
+  /**
+   * Долгота спутника сейчас по TLE, в градусах (восток +, запад −), или null
+   */
+  function getLongitude(noradId, date) {
+    if (!tleCache) return null;
+    const sub = computeSubpoint(tleCache.get(String(noradId)), date || new Date());
+    return sub ? sub.lon : null;
+  }
+
+  /**
+   * Подпись долготы: 11.74 → «11.7°», −100.52 → «-100.5°»; нет значения → ''
+   */
+  function formatLongitude(lon) {
+    if (lon == null || !isFinite(lon)) return '';
+    let text = lon.toFixed(1);
+    if (text === '-0.0') text = '0.0';
+    return text + '°';
+  }
+
+  /**
+   * Спутник на геостационарной или близкой орбите: около одного оборота в сутки.
+   * satrec.no — рад/мин; 1 оборот в сутки = 2π / 1440.
+   */
+  function isGeoLike(noradId) {
+    const tleData = tleCache && tleCache.get(String(noradId));
+    if (!tleData) return false;
+    const revPerDay = tleData.satrec.no * 1440 / (2 * Math.PI);
+    return revPerDay > 0.9 && revPerDay < 1.1;
+  }
+
+  /**
+   * Возраст набора TLE в сутках (от эпохи набора) или null, если набора нет
+   */
+  function getTleAgeDays(noradId, nowMs) {
+    const tleData = tleCache && tleCache.get(String(noradId));
+    if (!tleData || tleData.epochMs == null) return null;
+    return ((nowMs != null ? nowMs : Date.now()) - tleData.epochMs) / 86400000;
+  }
+
+  /**
+   * Подпись возраста набора: «TLE 5 ч», «TLE 3 сут»; набора нет → «TLE нет»
+   */
+  function formatTleAge(ageDays) {
+    if (ageDays == null || !isFinite(ageDays)) return 'TLE нет';
+    const days = Math.max(0, ageDays);
+    if (days < 2) return 'TLE ' + Math.floor(days * 24) + ' ч';
+    return 'TLE ' + Math.floor(days) + ' сут';
   }
 
   /**
@@ -242,6 +344,13 @@
     requestArTrajectories,
     formatAzimuth,
     formatElevation,
+    computeSubpoint,
+    getLongitude,
+    formatLongitude,
+    isGeoLike,
+    getTleAgeDays,
+    formatTleAge,
+    parseCatalogNumber,
     getCache: () => tleCache
   };
 })();

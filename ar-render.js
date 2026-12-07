@@ -289,7 +289,8 @@
 
     drawSatelliteIcon(x, y, sz, pal.marker, 'rgba(255,255,255,0.7)');
 
-    var label = sat.name || sat.noradId;
+    // Долгота по TLE на этот момент, название; после дистанции — возраст набора TLE
+    var label = (sat.lonText ? sat.lonText + ' ' : '') + (sat.name || sat.noradId);
     var dist = sat.distance ? Math.round(sat.distance) + ' \u043A\u043C' : '';
     var text;
     if (isFocused) {
@@ -297,6 +298,7 @@
     } else {
       text = label + (dist ? '  (' + dist + ')' : '');
     }
+    if (sat.ageText) text += '  ' + sat.ageText;
 
     ctx.font = LABEL_FONT;
     ctx.textAlign = 'left';

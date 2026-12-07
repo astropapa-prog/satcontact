@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  const CACHE_VERSION = 'satcontact-v27';
+  const CACHE_VERSION = 'satcontact-v28';
 
   if ('serviceWorker' in navigator) {
     var swController = navigator.serviceWorker.controller;
@@ -31,6 +31,11 @@
 
   const DATA_URL = 'data/Frequencies.xml';
   const GROUP_STORAGE_KEY = 'satcontact_selected_group';
+  const DYNAMIC_LABELS_MS = 1000; // как часто пересчитывать долготу спутников по TLE
+  const TLE_WAIT_MS = 1500;       // сколько ждать TLE перед первой отрисовкой списка
+  const TLE_OLD_DAYS = 14;        // набор старше — возраст выделяется цветом
+  let dynamicLabelsTimer = null;
+  let currentGroupEntries = [];
 
   // DOM elements
   let searchInput, cardList, emptyState, statusText, groupSelect;
@@ -96,34 +101,28 @@
   function getStatus(name, groupName) {
     const text = `${name || ''} ${groupName || ''}`.toLowerCase();
     if (text.includes('чувствительный')) return { label: 'Чувствительный', emoji: '🟢', class: 'status-sens' };
-    if (text.includes('средняя') || text.includes('ср ')) return { label: 'Средняя', emoji: '🟡', class: 'status-med' };
+    if (text.includes('средняя') || text.includes('средний') || text.includes('ср ')) return { label: 'Средняя', emoji: '🟡', class: 'status-med' };
     if (text.includes('тупой') || text.includes('ту ')) return { label: 'Тупой', emoji: '🔴', class: 'status-dull' };
     return { label: 'Не исследован', emoji: '⚫', class: 'status-unknown' };
   }
 
   /**
-   * Очистка названия: удаление NORAD, TX, статусов, упоминаний "кгц"
-   * Пример: "75° UFO F11 6кгц (317,045)[28117] тупой" → "75° UFO F11"
+   * Очистка названия: удаление NORAD, TX, статусов, упоминаний "кгц" и градусов в начале.
+   * Пример: "75° UFO F11 6кгц (317,045)[28117] тупой" → "UFO F11"
+   * Градусы из файла не показываются: долгота считается по TLE на лету (refreshDynamicLabels).
    */
   function getCleanName(name) {
     if (!name || typeof name !== 'string') return '';
     let clean = name
-      .replace(/\s*\[\d+\]\s*/g, '')           // NORAD [28117]
-      .replace(/\s*\([\d.,\s]+\)\s*/g, '')       // TX (317.045)
-      .replace(/\s*(чувствительный|средняя|ср|тупой|ту)\s*$/gi, '')
-      .replace(/\s*\d+\s*кгц\s*/gi, '')          // 6кгц, 8 кгц, 575 кгц
-      .replace(/\s*кгц\s*/gi, '')
+      .replace(/\s*\[\d+\]\s*/g, ' ')          // NORAD [28117]
+      .replace(/\s*\([\d.,\s]*\)\s*/g, ' ')      // TX (317.045), пустые скобки ()
+      .replace(/\s*(чувствительный|средняя|средний|ср|тупой|ту)\s*$/gi, '')
+      .replace(/\s*\d+\s*кгц\s*/gi, ' ')         // 6кгц, 8 кгц, 575 кгц
+      .replace(/\s*кгц\s*/gi, ' ')
+      .replace(/^\s*-?\d+(?:[.,]\d+)?\s*°\s*/, '') // градусы в начале: 13°, -29°, 143.5°
       .replace(/\s+/g, ' ')
       .trim();
     return clean;
-  }
-
-  /**
-   * Извлечение градусов из clean name для сортировки (-29, 13, 75)
-   */
-  function extractDegrees(cleanName) {
-    const match = cleanName.match(/^(-?\d+)\s*°/);
-    return match ? parseInt(match[1], 10) : 999;
   }
 
   /**
@@ -176,8 +175,7 @@
         bandwidthFormatted,
         noradIds,
         txFreq,
-        status,
-        degrees: extractDegrees(cleanName)
+        status
       });
     });
 
@@ -202,19 +200,74 @@
   }
 
   /**
-   * Генерация уникальных спутников для кнопок (сортировка по градусам)
+   * Генерация уникальных спутников для кнопок: [{ cleanName, noradIds }].
+   * Сначала геостационары по долготе, посчитанной по TLE (с запада на восток),
+   * затем остальные — в порядке файла. Без TLE порядок — как в файле.
    */
   function getUniqueSatellites(entries) {
-    const seen = new Set();
-    const list = [];
+    const seen = new Map();
     entries.forEach((e) => {
-      if (e.cleanName && !seen.has(e.cleanName)) {
-        seen.add(e.cleanName);
-        list.push({ cleanName: e.cleanName, degrees: e.degrees });
-      }
+      if (e.cleanName && !seen.has(e.cleanName)) seen.set(e.cleanName, e.noradIds || []);
     });
-    list.sort((a, b) => a.degrees - b.degrees);
-    return list.map((s) => s.cleanName);
+    const tle = window.SatContactTle;
+    const now = new Date();
+    const list = Array.from(seen, ([cleanName, noradIds], idx) => {
+      let lon = null;
+      if (tle && noradIds.length === 1 && tle.isGeoLike(noradIds[0])) {
+        lon = tle.getLongitude(noradIds[0], now);
+      }
+      return { cleanName, noradIds, lon, idx };
+    });
+    list.sort((a, b) => {
+      if (a.lon != null && b.lon != null) return (a.lon - b.lon) || (a.idx - b.idx);
+      if (a.lon != null) return -1;
+      if (b.lon != null) return 1;
+      return a.idx - b.idx;
+    });
+    return list;
+  }
+
+  /**
+   * Место для долготы спутника перед его названием. Текст вписывает refreshDynamicLabels.
+   * У записи с несколькими спутниками (или без номера) долготы нет.
+   */
+  function lonSpanHtml(noradIds) {
+    if (!noradIds || noradIds.length !== 1) return '';
+    return `<span class="sat-lon" data-lon-norad="${escapeHtml(noradIds[0])}"></span>`;
+  }
+
+  /**
+   * Долгота спутников (по TLE, на этот момент) и возраст наборов TLE — во все места страницы,
+   * где они показаны: карточки, чипсы, заголовок карты. Вызывается раз в секунду и после перерисовки.
+   */
+  function refreshDynamicLabels() {
+    const tle = window.SatContactTle;
+    if (!tle || !tle.getCache()) return;
+    const now = new Date();
+    const nowMs = now.getTime();
+
+    const lonText = {};
+    document.querySelectorAll('[data-lon-norad]').forEach((el) => {
+      const id = el.dataset.lonNorad;
+      if (!(id in lonText)) lonText[id] = tle.formatLongitude(tle.getLongitude(id, now));
+      if (el.textContent !== lonText[id]) el.textContent = lonText[id];
+    });
+
+    const age = {};
+    document.querySelectorAll('[data-age-norad]').forEach((el) => {
+      const id = el.dataset.ageNorad;
+      if (!(id in age)) age[id] = tle.getTleAgeDays(id, nowMs);
+      const text = ' · ' + tle.formatTleAge(age[id]);
+      if (el.textContent !== text) el.textContent = text;
+      el.classList.toggle('tle-age--old', age[id] == null || age[id] > TLE_OLD_DAYS);
+    });
+  }
+
+  function startDynamicLabelsTimer() {
+    if (dynamicLabelsTimer) return;
+    dynamicLabelsTimer = setInterval(() => {
+      if (document.visibilityState === 'visible') refreshDynamicLabels();
+    }, DYNAMIC_LABELS_MS);
   }
 
   /**
@@ -279,7 +332,7 @@
     const txLine = entry.txFreq ? `TX: ${entry.txFreq.toFixed(3)} MHz` : '';
     const noradIds = entry.noradIds || [];
     const noradHtml = noradIds.length > 0
-      ? noradIds.map((id) => `<span class="freq-card__norad">NORAD ${escapeHtml(id)}</span>`).join(' ')
+      ? noradIds.map((id) => `<span class="freq-card__norad">NORAD ${escapeHtml(id)}<span class="tle-age" data-age-norad="${escapeHtml(id)}"></span></span>`).join(' ')
       : '';
 
     const statusBadge = `<span class="badge badge--${entry.status.class}">${entry.status.emoji} ${entry.status.label}</span>`;
@@ -296,7 +349,7 @@
       <article class="freq-card" data-norad="${noradIds.join(',')}" data-clean-name="${escapeHtml(entry.cleanName || '')}" data-searchable="${escapeHtml(entry.cleanName + ' ' + rxFreq + ' ' + noradIds.join(' '))}">
         <div class="freq-card__main">
           <div class="freq-card__left">
-            <span class="freq-card__name">${escapeHtml(entry.cleanName || '—')}</span>
+            <span class="freq-card__name">${lonSpanHtml(noradIds)}${escapeHtml(entry.cleanName || '—')}</span>
             <div class="freq-card__freq-block">
               <span class="freq-card__rx">${escapeHtml(rxFreq)}</span>
               ${txLine ? `<span class="freq-card__tx">${escapeHtml(txLine)}</span>` : ''}
@@ -464,6 +517,7 @@
     if (!cardList) return;
     cardList.innerHTML = entries.map(createCardHtml).join('');
     bindCardActionButtons();
+    refreshDynamicLabels();
 
     if (emptyState) {
       emptyState.hidden = entries.length > 0;
@@ -490,7 +544,10 @@
     if (newsView) newsView.hidden = true;
     mapView.hidden = false;
 
-    if (mapTitle) mapTitle.textContent = satelliteName || 'Карта';
+    if (mapTitle) {
+      mapTitle.innerHTML = lonSpanHtml(noradIds) + escapeHtml(satelliteName || 'Карта');
+      refreshDynamicLabels();
+    }
     hideMapFreqRibbon();
 
     if (typeof window.initMap === 'function') {
@@ -633,8 +690,8 @@
     if (chipRowSatellites) {
       chipRowSatellites.innerHTML = satellites
         .map((s) => {
-          const active = selectedFilters.satellites.has(s) ? ' chip--active' : '';
-          return `<button type="button" class="chip${active}" data-filter="${escapeHtml(s)}">${escapeHtml(s)}</button>`;
+          const active = selectedFilters.satellites.has(s.cleanName) ? ' chip--active' : '';
+          return `<button type="button" class="chip${active}" data-filter="${escapeHtml(s.cleanName)}">${lonSpanHtml(s.noradIds)}${escapeHtml(s.cleanName)}</button>`;
         })
         .join('');
     }
@@ -649,6 +706,7 @@
     }
 
     bindChipClicks();
+    refreshDynamicLabels();
   }
 
   /**
@@ -836,6 +894,7 @@
     if (group) {
       base = base.filter((e) => (e.groupName || '(Без группы)') === group);
     }
+    currentGroupEntries = base;
     if (lastRenderedGroup !== group) {
       lastRenderedGroup = group;
       selectedFilters.satellites.clear();
@@ -854,6 +913,16 @@
    * Загрузка XML и инициализация
    */
   async function loadData() {
+    // TLE нужны уже списку: по ним считается долгота спутников в карточках и чипсах.
+    // Без TLE (нет сети и кеша) список работает как раньше, только без долготы и возраста.
+    const tleReady = (window.SatContactTle
+      ? window.SatContactTle.loadTle()
+      : Promise.reject(new Error('нет модуля TLE'))
+    ).then(() => true, (err) => {
+      console.warn('TLE не загружены, долгота спутников не показывается:', err);
+      return false;
+    });
+
     try {
       const res = await fetch(DATA_URL);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -861,12 +930,23 @@
       allEntries = parseXml(xmlText);
       filteredEntries = [...allEntries];
 
+      // Коротко ждём TLE, чтобы чипсы сразу встали по долготе и не прыгали
+      await Promise.race([tleReady, new Promise((resolve) => setTimeout(resolve, TLE_WAIT_MS))]);
+
       renderGroupSelect();
       bindControlPanel();
       bindHorizontalScroll();
       bindChipBlurReset();
       applyFilter();
       bindSearchInput();
+
+      tleReady.then((ok) => {
+        if (!ok) return;
+        renderFilterChips(currentGroupEntries); // порядок по долготе, если TLE пришли после отрисовки
+        updateChipActiveStates();
+        refreshDynamicLabels();
+        startDynamicLabelsTimer();
+      });
     } catch (err) {
       console.error('Load error:', err);
       if (statusText) statusText.textContent = `Ошибка загрузки: ${err.message}`;

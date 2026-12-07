@@ -30,7 +30,7 @@
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
     <Name>13° ComSatBw 2 (317.375 ) [36582]</Name>
-    <GroupName>SATCOM</GroupName>
+    <GroupName>SATCOM потухшие</GroupName>
     <Frequency>243625000</Frequency>
     <DetectorType>NFM</DetectorType>
     <Shift>0</Shift>
@@ -444,11 +444,20 @@
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
     <Name>29° UFO F2 (294.500) [22787]</Name>
-    <GroupName>SATCOM</GroupName>
+    <GroupName>SATCOM потухшие</GroupName>
     <Frequency>245150000</Frequency>
     <DetectorType>NFM</DetectorType>
     <Shift>0</Shift>
     <FilterBandwidth>32000</FilterBandwidth>
+  </MemoryEntry>
+  <MemoryEntry>
+    <IsFavourite>false</IsFavourite>
+    <Name>13° ComSatBw 2 (307.450) [36582] тупой</Name>
+    <GroupName>SATCOM</GroupName>
+    <Frequency>245475000</Frequency>
+    <DetectorType>NFM</DetectorType>
+    <Shift>0</Shift>
+    <FilterBandwidth>38000</FilterBandwidth>
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
@@ -533,7 +542,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>13° ComSatBw 2 (307.450) [36582] чувствительный</Name>
+    <Name>13° ComSatBw 2 (300.400) [36582] чувствительный</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>248750000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -1100,7 +1109,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>80° SDS 3-F2 USA 155 (299.000) [26635]</Name>
+    <Name>95° Skynet 5A (299.000) [30794]</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>249450000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -1154,7 +1163,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>25° SKYNET 5B (308.750) [32294] средняя</Name>
+    <Name>25° SKYNET 5B (297.820) [32294] средняя</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>249930000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -1163,12 +1172,12 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>80° SDS 3-F2 USA 155 (295.000) [26635]</Name>
+    <Name>95° Skynet 5A (295.000) [30794]</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>249970000</Frequency>
     <DetectorType>NFM</DetectorType>
     <Shift>0</Shift>
-    <FilterBandwidth>40000</FilterBandwidth>
+    <FilterBandwidth>38000</FilterBandwidth>
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
@@ -1236,7 +1245,7 @@
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
     <Name>13° ComSatBw 2 (309.300) [36582] средняя</Name>
-    <GroupName>SATCOM</GroupName>
+    <GroupName>SATCOM потухшие</GroupName>
     <Frequency>250900000</Frequency>
     <DetectorType>NFM</DetectorType>
     <Shift>0</Shift>
@@ -1253,12 +1262,12 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>80° SDS 3-F2 USA 155 (296.500) [26635] тупой</Name>
+    <Name>95° Skynet 5A (296.500) [30794] средний</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>251000000</Frequency>
     <DetectorType>NFM</DetectorType>
     <Shift>0</Shift>
-    <FilterBandwidth>40000</FilterBandwidth>
+    <FilterBandwidth>6000</FilterBandwidth>
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>true</IsFavourite>
@@ -1271,7 +1280,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>true</IsFavourite>
-    <Name>62° ComSatBw 1 (308.450) [35943] средняя</Name>
+    <Name>62° ComSatBw 1 (311.975) [35943] средняя</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>251575000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -1334,7 +1343,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>41° SICRAL 2 (310.175) [40614]</Name>
+    <Name>37° SICRAL 2 (310.175) [40614]</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>252200000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -1343,7 +1352,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>41° SICRAL 2 (316.350) [40614] тупой</Name>
+    <Name>37° SICRAL 2 (316.350) [40614] тупой</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>252250000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -1361,7 +1370,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>41° SICRAL 2 (310.225) [40614]</Name>
+    <Name>37° SICRAL 2 (310.225) [40614]</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>252350000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -1370,7 +1379,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>14° SICRAL1B (293.275) [34810]</Name>
+    <Name>11° SICRAL1B (293.275) [34810]</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>252400000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -1379,7 +1388,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>14° SICRAL1B (309.900) [34810] чувствительный</Name>
+    <Name>11° SICRAL1B (293.200) [34810] чувствительный</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>252450000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -1388,7 +1397,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>14° SICRAL1B (309.800) [34810] чувствительный</Name>
+    <Name>11° SICRAL1B (309.800) [34810] чувствительный</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>252500000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -1397,7 +1406,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>14° SICRAL1B (310.400) [34810]</Name>
+    <Name>11° SICRAL1B (310.400) [34810]</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>252550000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -1406,7 +1415,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>14° SICRAL1B (311.450) [34810]</Name>
+    <Name>11° SICRAL1B (311.450) [34810]</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>252625000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -1421,6 +1430,15 @@
     <DetectorType>NFM</DetectorType>
     <Shift>0</Shift>
     <FilterBandwidth>32000</FilterBandwidth>
+  </MemoryEntry>
+  <MemoryEntry>
+    <IsFavourite>false</IsFavourite>
+    <Name>11° SICRAL1B (306.900) [34810] тупой</Name>
+    <GroupName>SATCOM</GroupName>
+    <Frequency>252925000</Frequency>
+    <DetectorType>NFM</DetectorType>
+    <Shift>0</Shift>
+    <FilterBandwidth>37000</FilterBandwidth>
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
@@ -1460,12 +1478,12 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>true</IsFavourite>
-    <Name>32° Skynet 4C (294.650) [20776] тупой</Name>
+    <Name>37° SICRAL 2 (294.650) [40614] тупой</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>253650000</Frequency>
     <DetectorType>NFM</DetectorType>
     <Shift>0</Shift>
-    <FilterBandwidth>36000</FilterBandwidth>
+    <FilterBandwidth>34000</FilterBandwidth>
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
@@ -1514,21 +1532,21 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>-22° UFO F10 (294.850) [25967] средняя</Name>
-    <GroupName>SATCOM</GroupName>
-    <Frequency>253850000</Frequency>
-    <DetectorType>NFM</DetectorType>
-    <Shift>0</Shift>
-    <FilterBandwidth>32000</FilterBandwidth>
-  </MemoryEntry>
-  <MemoryEntry>
-    <IsFavourite>false</IsFavourite>
     <Name>125° FltSatCom F8 (294.850) [20253]</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>253850000</Frequency>
     <DetectorType>NFM</DetectorType>
     <Shift>0</Shift>
     <FilterBandwidth>28000</FilterBandwidth>
+  </MemoryEntry>
+  <MemoryEntry>
+    <IsFavourite>false</IsFavourite>
+    <Name>-22° UFO F10 (294.850) [25967] средняя</Name>
+    <GroupName>SATCOM</GroupName>
+    <Frequency>253850000</Frequency>
+    <DetectorType>NFM</DetectorType>
+    <Shift>0</Shift>
+    <FilterBandwidth>32000</FilterBandwidth>
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
@@ -1550,7 +1568,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>80° SDS 3-F2 USA 155 (298.630) [26635] тупой</Name>
+    <Name>80°SDS 3-F2 USA 155 (298.630) [26635] тупой</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>254000000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -1565,6 +1583,15 @@
     <DetectorType>NFM</DetectorType>
     <Shift>0</Shift>
     <FilterBandwidth>6000</FilterBandwidth>
+  </MemoryEntry>
+  <MemoryEntry>
+    <IsFavourite>false</IsFavourite>
+    <Name>29° UFO F2 (309.050) [22787] тупой</Name>
+    <GroupName>SATCOM</GroupName>
+    <Frequency>254200000</Frequency>
+    <DetectorType>NFM</DetectorType>
+    <Shift>0</Shift>
+    <FilterBandwidth>32000</FilterBandwidth>
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
@@ -1649,16 +1676,16 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>13° ComSatBw 2 (296.350) [36582] средняя</Name>
+    <Name>29° UFO F2  (296.350) [22787] средняя</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>255350000</Frequency>
     <DetectorType>NFM</DetectorType>
     <Shift>0</Shift>
-    <FilterBandwidth>38000</FilterBandwidth>
+    <FilterBandwidth>32000</FilterBandwidth>
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>-29° UFO F7 (296.450) [23967] тупой</Name>
+    <Name>172° UFO F4 (296.450) [23467]</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>255450000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -1667,7 +1694,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>172° UFO F4 (296.450) [23467]</Name>
+    <Name>-29° UFO F7 (296.450) [23967] тупой</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>255450000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -1766,7 +1793,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>29° UFO F2 (297.950) [22787]</Name>
+    <Name>172° UFO F4 (297.950) [23467]</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>256950000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -1775,7 +1802,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>172° UFO F4 (297.950) [23467]</Name>
+    <Name>29° UFO F2 (297.950) [22787]</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>256950000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -1838,21 +1865,21 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>32° Skynet 4C (316.900) [20776] средняя</Name>
+    <Name>37° SICRAL 2 (316.900) [40614] средняя</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>257250000</Frequency>
     <DetectorType>NFM</DetectorType>
     <Shift>0</Shift>
-    <FilterBandwidth>36000</FilterBandwidth>
+    <FilterBandwidth>34000</FilterBandwidth>
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>32° Skynet 4C (308.200) [20776] тупой</Name>
+    <Name>37° SICRAL 2 (308.200) [40614] тупой</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>257300000</Frequency>
     <DetectorType>NFM</DetectorType>
     <Shift>0</Shift>
-    <FilterBandwidth>36000</FilterBandwidth>
+    <FilterBandwidth>34000</FilterBandwidth>
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
@@ -1862,6 +1889,15 @@
     <DetectorType>NFM</DetectorType>
     <Shift>0</Shift>
     <FilterBandwidth>36000</FilterBandwidth>
+  </MemoryEntry>
+  <MemoryEntry>
+    <IsFavourite>false</IsFavourite>
+    <Name>37° SICRAL 2 (316.450) [40614] средний</Name>
+    <GroupName>SATCOM</GroupName>
+    <Frequency>257350000</Frequency>
+    <DetectorType>NFM</DetectorType>
+    <Shift>0</Shift>
+    <FilterBandwidth>34000</FilterBandwidth>
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
@@ -1911,7 +1947,7 @@
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
     <Name>25° SKYNET 5B (317.975) [32294]</Name>
-    <GroupName>SATCOM</GroupName>
+    <GroupName>SATCOM потухшие</GroupName>
     <Frequency>258025000</Frequency>
     <DetectorType>NFM</DetectorType>
     <Shift>0</Shift>
@@ -1937,12 +1973,12 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>32° Skynet 4C (299.450) [20776] средняя</Name>
+    <Name>37° SICRAL 2 (299.450) [40614] средняя</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>258450000</Frequency>
     <DetectorType>NFM</DetectorType>
     <Shift>0</Shift>
-    <FilterBandwidth>36000</FilterBandwidth>
+    <FilterBandwidth>34000</FilterBandwidth>
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
@@ -2018,7 +2054,16 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>14° SICRAL1B (309.700) [34810] средняя</Name>
+    <Name>13° ComSatBw 2 () [36582]</Name>
+    <GroupName>SATCOM</GroupName>
+    <Frequency>259050000</Frequency>
+    <DetectorType>NFM</DetectorType>
+    <Shift>0</Shift>
+    <FilterBandwidth>38000</FilterBandwidth>
+  </MemoryEntry>
+  <MemoryEntry>
+    <IsFavourite>false</IsFavourite>
+    <Name>11° SICRAL1B (309.700) [34810] средняя</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>259975000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -2027,7 +2072,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>14° SICRAL1B (310.575) [34810] чувствительный</Name>
+    <Name>11° SICRAL1B (310.575) [34810] чувствительный</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>260025000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -2036,7 +2081,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>14° SICRAL1B (310.275) [34810] средняя</Name>
+    <Name>11° SICRAL1B (310.275) [34810] средняя</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>260075000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -2045,7 +2090,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>true</IsFavourite>
-    <Name>14° SICRAL1B (310.125) [34810] чувствительный</Name>
+    <Name>11° SICRAL1B (310.125) [34810] чувствительный</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>260125000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -2054,7 +2099,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>14° SICRAL1B (294.600) [34810] средняя</Name>
+    <Name>11° SICRAL1B (294.600) [34810] средняя</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>260175000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -2126,7 +2171,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>172° UFO F4 (294.125) [23467]</Name>
+    <Name>-22° UFO F10 (294.125) [25967]</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>260525000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -2135,7 +2180,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>-22° UFO F10 (294.125) [25967]</Name>
+    <Name>172° UFO F4 (294.125) [23467]</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>260525000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -2450,7 +2495,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>172° UFO F4 (295.675) [23467]</Name>
+    <Name>-29° UFO F7 (295.675) [23967]</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>262075000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -2459,7 +2504,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>-29° UFO F7 (295.675) [23967]</Name>
+    <Name>172° UFO F4 (295.675) [23467]</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>262075000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -2522,30 +2567,30 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>32° Skynet 4C (316.400) [20776] средняя</Name>
+    <Name>37° SICRAL 2 (316.400) [40614] средняя</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>263400000</Frequency>
     <DetectorType>NFM</DetectorType>
     <Shift>0</Shift>
-    <FilterBandwidth>36000</FilterBandwidth>
+    <FilterBandwidth>34000</FilterBandwidth>
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>32° Skynet 4C (311.400) [20776] средняя</Name>
+    <Name>37° SICRAL 2 (311.400) [40614] средняя</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>263450000</Frequency>
     <DetectorType>NFM</DetectorType>
     <Shift>0</Shift>
-    <FilterBandwidth>36000</FilterBandwidth>
+    <FilterBandwidth>34000</FilterBandwidth>
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>32° Skynet 4C (315.200) [20776] средняя</Name>
+    <Name>37° SICRAL 2 (315.200) [40614] средняя</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>263500000</Frequency>
     <DetectorType>NFM</DetectorType>
     <Shift>0</Shift>
-    <FilterBandwidth>36000</FilterBandwidth>
+    <FilterBandwidth>34000</FilterBandwidth>
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
@@ -2603,7 +2648,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>75° UFO F11 (298.525) [28117] средняя</Name>
+    <Name>172° UFO F4 (297.325) [23467]</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>263725000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -2612,7 +2657,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>172° UFO F4 (297.325) [23467]</Name>
+    <Name>75° UFO F11 (298.525) [28117] средняя</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>263725000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -2630,7 +2675,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>172° UFO F4 (297.375) [23467]</Name>
+    <Name>29° UFO F2 (297.375) [22787] тупой</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>263775000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -2639,7 +2684,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>29° UFO F2 (297.375) [22787] тупой</Name>
+    <Name>172° UFO F4 (297.375) [23467]</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>263775000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -2666,12 +2711,12 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>true</IsFavourite>
-    <Name>32° Skynet 4C (297.475) [20776] тупой</Name>
+    <Name>37° SICRAL 2 (297.475) [40614] тупой</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>263875000</Frequency>
     <DetectorType>NFM</DetectorType>
     <Shift>0</Shift>
-    <FilterBandwidth>36000</FilterBandwidth>
+    <FilterBandwidth>34000</FilterBandwidth>
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
@@ -2711,7 +2756,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>172° UFO F4 (306.350) [23467]</Name>
+    <Name>-22° UFO F10 (306.350) [25967] тупой</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>265350000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -2720,7 +2765,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>-22° UFO F10 (306.350) [25967] тупой</Name>
+    <Name>172° UFO F4 (306.350) [23467]</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>265350000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -2738,7 +2783,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>-22° UFO F10 (306.450) [25967] тупой</Name>
+    <Name>172° UFO F4 (306.450) [23467]</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>265450000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -2747,7 +2792,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>172° UFO F4 (306.450) [23467]</Name>
+    <Name>-22° UFO F10 (306.450) [25967] тупой</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>265450000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -2855,7 +2900,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>41° SICRAL 2 (308.100) [40614] средняя</Name>
+    <Name>37° SICRAL 2 (308.100) [40614] средняя</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>267100000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -2864,7 +2909,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>41° SICRAL 2 (308.150) [40614] средняя</Name>
+    <Name>37° SICRAL 2 (308.150) [40614] средняя</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>267150000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -2891,7 +2936,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>41° SICRAL 2 (308.250) [40614] средняя</Name>
+    <Name>37° SICRAL 2 (308.250) [40614] средняя</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>267250000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -2918,7 +2963,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>14° SICRAL1B (310.525) [34810]</Name>
+    <Name>11° SICRAL1B (310.525) [34810]</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>267875000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -2927,7 +2972,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>14° SICRAL1B (310.075) [34810]</Name>
+    <Name>11° SICRAL1B (310.075) [34810]</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>267950000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -2936,7 +2981,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>14° SICRAL1B (299.175) [34810]</Name>
+    <Name>11° SICRAL1B (299.175) [34810]</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>268000000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -2945,7 +2990,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>14° SICRAL1B (310.325 ) [34810]</Name>
+    <Name>11° SICRAL1B (310.325 ) [34810]</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>268050000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -2954,7 +2999,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>14° SICRAL1B (293.325) [34810]</Name>
+    <Name>11° SICRAL1B (293.325)  [34810]</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>268100000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -3116,7 +3161,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>UMKA-1 2400/4800/9600 bps GMSK [57167]</Name>
+    <Name>UMKA-1 2400/4800/9600 bps GMSK [57172]</Name>
     <GroupName>Радиолюбительские</GroupName>
     <Frequency>437625000</Frequency>
     <DetectorType>RAW</DetectorType>

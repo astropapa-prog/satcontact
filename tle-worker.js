@@ -7,20 +7,40 @@ importScripts('./lib/satellite.min.js');
 
 let tleCache = null; // Map<noradId, { line1, line2, satrec }>
 
+// Alpha-5: номера 100000+ пишутся в TLE буквой и четырьмя цифрами (A0057 = 100057), букв I и O нет
+const ALPHA5_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+
 /**
- * Парсинг TLE: текст → Map<NoradId, { line1, line2, satrec }>
+ * Номер NORAD из поля TLE строкой цифр ('A0057' → '100057'). Копия функции из tle.js.
+ */
+function parseCatalogNumber(field) {
+  const f = (field || '').trim();
+  if (/^[0-9]+$/.test(f)) return String(parseInt(f, 10));
+  const m = /^([A-HJ-NP-Z])([0-9]{4})$/.exec(f.toUpperCase());
+  if (m) return String((ALPHA5_LETTERS.indexOf(m[1]) + 10) * 10000 + parseInt(m[2], 10));
+  return '';
+}
+
+/**
+ * Парсинг TLE: текст → Map<NoradId, { line1, line2, satrec }>. Копия логики из tle.js:
+ * номер цифрами или Alpha-5, строки-имена и пустые строки пропускаются.
  */
 function parseTle(text) {
   const map = new Map();
-  const lines = (text || '').trim().split(/\r?\n/).filter(Boolean);
+  const lines = (text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
 
-  for (let i = 0; i + 1 < lines.length; i += 2) {
-    const line1 = lines[i].trim();
-    const line2 = lines[i + 1].trim();
+  let i = 0;
+  while (i + 1 < lines.length) {
+    const line1 = lines[i];
+    const line2 = lines[i + 1];
 
-    if (line1.charAt(0) !== '1' || line2.charAt(0) !== '2') continue;
+    if (line1.substring(0, 2) !== '1 ' || line2.substring(0, 2) !== '2 ') {
+      i += 1;
+      continue;
+    }
+    i += 2;
 
-    const noradId = line2.substring(2, 7).trim();
+    const noradId = parseCatalogNumber(line2.substring(2, 7));
     if (!noradId) continue;
 
     try {

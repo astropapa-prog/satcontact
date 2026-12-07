@@ -2,8 +2,9 @@ name: Update TLE
 
 on:
   schedule:
-    # Ежедневно в 00:00 UTC
-    - cron: '0 0 * * *'
+    # Четыре раза в сутки, не в :00 и не в :30 (просьба Space-Track): 01:37, 07:37, 13:37, 19:37 UTC.
+    # Space-Track обновляет наборы 2–3 раза в сутки, McCants inttles — дважды (около 18 и 00–01 UTC).
+    - cron: '37 1,7,13,19 * * *'
   workflow_dispatch:
     # Ручной запуск из вкладки Actions
 
@@ -27,14 +28,17 @@ jobs:
       - name: Install dependencies
         run: pip install requests
 
-      - name: Download TLE from Space-Track and N2YO
+      - name: Download TLE (Space-Track, McCants, N2YO)
         env:
           SPACETRACK_USER: ${{ secrets.SPACETRACK_USER }}
           SPACETRACK_PASS: ${{ secrets.SPACETRACK_PASS }}
           N2YO_API_KEY: ${{ secrets.N2YO_API_KEY }}
         run: python scripts/update_tle.py
 
+      # Скрипт пишет файл и при сбое Space-Track (код 1: остались прежние наборы, но наборы
+      # McCants обновлены) — поэтому коммит делается и после неудачного шага.
       - name: Commit and push if changed
+        if: ${{ !cancelled() }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"

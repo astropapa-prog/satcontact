@@ -757,6 +757,8 @@
         newVisible.push({
           noradId: nid,
           name: currentNoradIdToName[nid] || nid,
+          lonText: window.SatContactTle.formatLongitude(pos.lon),
+          ageText: window.SatContactTle.formatTleAge(window.SatContactTle.getTleAgeDays(nid, nowMs)),
           azimuth: pos.azimuth,
           elevation: pos.elevation,
           distance: pos.distance,
@@ -834,6 +836,8 @@
         interpolated.push({
           noradId: sat.noradId,
           name: sat.name,
+          lonText: sat.lonText,
+          ageText: sat.ageText,
           azimuth: prev.az + dAz * fraction,
           elevation: prev.el + (curr.el - prev.el) * fraction,
           distance: sat.distance,

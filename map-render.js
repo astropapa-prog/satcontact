@@ -486,7 +486,7 @@
         );
         if (sat.name && sat.footprintPath2D) {
           const labelY = xy[1] + iconSize / 2 + 6;
-          labelsToDraw.push({ text: sat.name, x: xy[0], y: labelY });
+          labelsToDraw.push({ text: sat.label || sat.name, x: xy[0], y: labelY });
         }
       }
     });
@@ -610,6 +610,10 @@
         : null;
       const showFootprint = focusedNoradIds.has(noradId);
       const name = noradIdToName[noradId] || `NORAD ${noradId}`;
+      // Подпись: долгота по TLE на этот момент, название, возраст набора TLE
+      const lonText = pos ? window.SatContactTle.formatLongitude(pos.lon) : '';
+      const ageText = window.SatContactTle.formatTleAge(window.SatContactTle.getTleAgeDays(noradId));
+      const label = (lonText ? lonText + ' ' : '') + name + ' · ' + ageText;
 
       let footprintPath2D = null;
       if (showFootprint && pos) {
@@ -640,6 +644,7 @@
         footprintPath2D: footprintPath2D,
         markerRadius: showFootprint ? 6 : 5,
         name: name,
+        label: label,
         orbitColor: orbitColor
       });
     });

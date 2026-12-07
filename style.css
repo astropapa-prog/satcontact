@@ -2566,3 +2566,30 @@ body {
   margin: 16px 0 0;
   font-weight: 600;
 }
+
+/* ==========================================================================
+   Долгота спутника по TLE (считается на лету) и возраст набора TLE
+   ========================================================================== */
+.sat-lon {
+  font-variant-numeric: tabular-nums;
+}
+
+.sat-lon:not(:empty) {
+  margin-right: 0.35em;
+}
+
+.tle-age--old {
+  color: #ffb74d;
+}
+
+.data-sources {
+  margin: 16px 12px 24px;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+.data-sources a {
+  color: var(--accent);
+}
