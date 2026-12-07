@@ -34,7 +34,10 @@
   const DYNAMIC_LABELS_MS = 1000; // как часто пересчитывать долготу спутников по TLE
   const TLE_WAIT_MS = 1500;       // сколько ждать TLE перед первой отрисовкой списка
   const TLE_OLD_DAYS = 14;        // набор старше — возраст выделяется цветом
+  const TLE_RETRY_TICKS = 30;     // без TLE — повторять загрузку раз в столько тактов
   let dynamicLabelsTimer = null;
+  let tleShown = false;
+  let tleRetryTicks = 0;
   let currentGroupEntries = [];
 
   // DOM elements
@@ -263,10 +266,36 @@
     });
   }
 
+  /**
+   * TLE появились (при старте или позже, когда вернулась сеть): чипсы встают по долготе,
+   * подписи заполняются. Срабатывает один раз.
+   */
+  function onTleAvailable() {
+    if (tleShown) return;
+    tleShown = true;
+    renderFilterChips(currentGroupEntries);
+    updateChipActiveStates();
+    refreshDynamicLabels();
+  }
+
+  /**
+   * Такт раз в секунду: пересчёт долготы и возраста. Таймер идёт всегда, и без TLE тоже:
+   * если TLE не загрузились при старте (нет сети), он раз в TLE_RETRY_TICKS тактов пробует
+   * загрузить их снова и подхватывает TLE, которые загрузили карта или AR.
+   */
   function startDynamicLabelsTimer() {
     if (dynamicLabelsTimer) return;
     dynamicLabelsTimer = setInterval(() => {
-      if (document.visibilityState === 'visible') refreshDynamicLabels();
+      if (document.visibilityState !== 'visible') return;
+      const tle = window.SatContactTle;
+      if (!tle) return;
+      if (!tle.getCache()) {
+        tleRetryTicks += 1;
+        if (tleRetryTicks % TLE_RETRY_TICKS === 0) tle.loadTle().catch(() => {});
+        return;
+      }
+      if (!tleShown) onTleAvailable();
+      else refreshDynamicLabels();
     }, DYNAMIC_LABELS_MS);
   }
 
@@ -940,11 +969,9 @@
       applyFilter();
       bindSearchInput();
 
+      // Таймер запускается в любом случае: без TLE он ждёт их появления (см. startDynamicLabelsTimer)
       tleReady.then((ok) => {
-        if (!ok) return;
-        renderFilterChips(currentGroupEntries); // порядок по долготе, если TLE пришли после отрисовки
-        updateChipActiveStates();
-        refreshDynamicLabels();
+        if (ok) onTleAvailable(); // порядок чипсов по долготе, если TLE пришли после отрисовки
         startDynamicLabelsTimer();
       });
     } catch (err) {
