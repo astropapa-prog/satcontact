@@ -1,0 +1,63 @@
+{
+  "about": "Источники подложки карты модуля 2. Читает tile-sources.js (тот же список встроен в него на случай, если файла нет или он испорчен). Поля источника: id — латиница, цифры, _ и -; name — название для меню; kind — вид адреса: drawn (рисованная карта, без плиток), xyz ({z}, {x}, {y}), quadkey ({q} — quadkey Bing); url — шаблон адреса, {s} — поддомен из subdomains, выбирается по (x + y) mod их числа; minZoom и maxZoom — уровни, которые есть у поставщика (maxZoom — настоящая глубина: глубже карта растягивает сама, запроса нет); placeholders — признаки заглушки поставщика: size (байт), type (тип тела), sha256 (необязательно, сумма тела); attribution — подпись авторства; hybrid — снимок с подписями одной плиткой; requires — необязательный список того, что должен уметь код, чтобы показать источник (версия кода, которая чего-то из списка не знает, источник пропускает). pinMaxZoom — плитки уровней 0..pinMaxZoom кладутся в кеш закреплёнными (удаляются последними). Незнакомые поля сохраняются, источник незнакомого вида пропускается. Сменить id источника — значит начать его кеш заново.",
+  "version": 1,
+  "pinMaxZoom": 5,
+  "sources": [
+    {
+      "id": "scheme",
+      "name": "Схема",
+      "kind": "drawn",
+      "attribution": ""
+    },
+    {
+      "id": "google",
+      "name": "Google (гибрид)",
+      "kind": "xyz",
+      "url": "https://mt{s}.google.com/vt/lyrs=y&hl=ru&x={x}&y={y}&z={z}",
+      "subdomains": ["0", "1", "2", "3"],
+      "minZoom": 0,
+      "maxZoom": 19,
+      "placeholders": [],
+      "attribution": "© Google",
+      "hybrid": true
+    },
+    {
+      "id": "bing",
+      "name": "Bing (гибрид)",
+      "kind": "quadkey",
+      "url": "https://ecn.t{s}.tiles.virtualearth.net/tiles/h{q}.jpeg?g=1&mkt=ru-RU",
+      "subdomains": ["0", "1", "2", "3"],
+      "minZoom": 1,
+      "maxZoom": 19,
+      "placeholders": [
+        { "size": 1033, "type": "image/png" }
+      ],
+      "attribution": "© Microsoft",
+      "hybrid": true
+    },
+    {
+      "id": "esri",
+      "name": "Esri (снимки)",
+      "kind": "xyz",
+      "url": "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+      "minZoom": 0,
+      "maxZoom": 19,
+      "placeholders": [
+        { "size": 2521, "type": "image/jpeg", "sha256": "9eafd300d61393184a4abc1d458564cfd1cd9b6f9c4e9c74687045c0a0e5b858" }
+      ],
+      "attribution": "Powered by Esri · Source: Esri, Vantor, Earthstar Geographics, and the GIS User Community",
+      "hybrid": false
+    },
+    {
+      "id": "eox",
+      "name": "EOX (снимки 10 м)",
+      "kind": "xyz",
+      "url": "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/g/{z}/{y}/{x}.jpg",
+      "minZoom": 0,
+      "maxZoom": 13,
+      "placeholders": [],
+      "attribution": "EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2024)",
+      "hybrid": false
+    }
+  ]
+}
