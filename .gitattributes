@@ -1,0 +1,3 @@
+# Файлы Leaflet лежат байт в байт как в выпуске 1.9.4 (в leaflet.css концы строк CRLF): git их не трогает.
+lib/leaflet.js -text
+lib/leaflet.css -text

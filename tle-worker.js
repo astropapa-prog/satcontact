@@ -88,7 +88,16 @@ function computeSatellite(tleData, observer, date) {
 }
 
 /**
- * Суточная траектория (24 ч, шаг 5 мин).
+ * Шаг суточной траектории в минутах: сотая доля периода, от 1 до 5 мин (у низких спутников —
+ * 1 мин, у геостационаров — 5 мин). Копия функции из tle.js.
+ */
+function trajectoryStepMin(satrec) {
+  const periodMin = (satrec && satrec.no > 0) ? (2 * Math.PI) / satrec.no : 1440;
+  return Math.min(5, Math.max(1, Math.round(periodMin / 100)));
+}
+
+/**
+ * Суточная траектория (24 ч, шаг — trajectoryStepMin).
  * Разбивает на сегменты при пересечении 180° меридиана (MultiLineString).
  */
 function getTrajectory24h(noradId, baseDate) {
@@ -101,8 +110,9 @@ function getTrajectory24h(noradId, baseDate) {
   const segments = [];
   let currentSegment = [];
   let lastLon = null;
+  const stepMin = trajectoryStepMin(tleData.satrec);
 
-  for (let t = 0; t < 24 * 60; t += 5) {
+  for (let t = 0; t < 24 * 60; t += stepMin) {
     const d = new Date(date.getTime() + t * 60 * 1000);
     const r = computeSatellite(tleData, observer, d);
     if (r) {
@@ -164,7 +174,8 @@ self.onmessage = function (e) {
       trajectories.push(getTrajectory24h(ids[i]));
     }
 
-    self.postMessage({ type: 'TRAJECTORIES_READY', trajectories });
+    // requestId возвращается как пришёл: по нему tle.js находит, чей это ответ
+    self.postMessage({ type: 'TRAJECTORIES_READY', trajectories, requestId: e.data.requestId });
     return;
   }
 
@@ -179,6 +190,6 @@ self.onmessage = function (e) {
       trajectories[ids[i]] = getArTrajectory(ids[i], observer, pointsPerSat, elevationCutoff);
     }
 
-    self.postMessage({ type: 'AR_TRAJECTORIES_READY', trajectories: trajectories });
+    self.postMessage({ type: 'AR_TRAJECTORIES_READY', trajectories: trajectories, requestId: e.data.requestId });
   }
 };

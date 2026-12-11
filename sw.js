@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'satcontact-v28';
+const CACHE_VERSION = 'satcontact-v29';
 const RUNTIME_CACHE = 'satcontact-runtime';
 
 const PRECACHE_URLS = [
@@ -9,6 +9,9 @@ const PRECACHE_URLS = [
   'tle.js',
   'tle-worker.js',
   'gps-service.js',
+  'tile-store.js',
+  'tile-sources.js',
+  'map-geo.js',
   'map.js',
   'map-render.js',
   'ar.js',
@@ -18,8 +21,11 @@ const PRECACHE_URLS = [
   'lib/d3.min.js',
   'lib/topojson.min.js',
   'lib/aws4fetch.min.js',
+  'lib/leaflet.js',
+  'lib/leaflet.css',
   'data/Frequencies.xml',
   'data/countries-50m.json',
+  'data/map-sources.json',
   'data/board.html',
   'data/board-media/SatContact_.docx',
   'data/board-media/SatContact_.txt',
@@ -58,7 +64,8 @@ self.addEventListener('fetch', (event) => {
 
   if (url.origin !== self.location.origin) return;
 
-  if (url.pathname.endsWith('/data/tle.txt')) {
+  // Орбиты и список источников карты меняются без выпуска версии: сначала сеть, без сети — копия из кеша
+  if (url.pathname.endsWith('/data/tle.txt') || url.pathname.endsWith('/data/map-sources.json')) {
     event.respondWith(networkFirst(event.request, RUNTIME_CACHE));
     return;
   }

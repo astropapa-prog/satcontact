@@ -12,6 +12,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="stylesheet" href="lib/leaflet.css">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -79,11 +80,45 @@
         <h2 class="map-view__title" id="mapTitle">Карта</h2>
         <button type="button" class="map-view__all" id="mapShowAll">ВСЕ</button>
       </header>
-      <div class="map-view__canvas" id="mapCanvas">
-        <!-- D3-карта будет здесь -->
-        <div class="map-view__elevation-float" id="mapElevationFloat" aria-live="polite">
-          <span>Элевация:</span>
-          <span id="mapElevation">—</span>
+      <div class="map-view__stage" id="mapStage">
+        <!-- Карта (Leaflet и свои холсты) создаётся здесь: map-render.js -->
+        <div class="map-view__canvas" id="mapCanvas"></div>
+        <div class="map-view__info">
+          <div class="map-view__elevation-float" id="mapElevationFloat" aria-live="polite">
+            <span>Элевация:</span>
+            <span id="mapElevation">—</span>
+          </div>
+          <div class="map-view__notice" id="mapNotice" role="status" hidden></div>
+          <div class="map-view__attribution" id="mapAttribution" hidden></div>
+        </div>
+        <div class="map-view__tools">
+          <button type="button" class="map-tool" id="mapSettingsBtn" aria-label="Настройки карты" title="Настройки карты">⚙</button>
+          <button type="button" class="map-tool" id="mapToObserverBtn" aria-label="Ко мне" title="Ко мне">📍</button>
+          <button type="button" class="map-tool" id="mapToSatBtn" aria-label="К спутнику" title="К спутнику">🛰</button>
+          <button type="button" class="map-tool" id="mapZoomInBtn" aria-label="Ближе" title="Ближе">+</button>
+          <button type="button" class="map-tool" id="mapZoomOutBtn" aria-label="Дальше" title="Дальше">−</button>
+        </div>
+        <div class="map-settings" id="mapSettings" hidden>
+          <div class="map-settings__head">
+            <span>Настройки карты</span>
+            <button type="button" class="map-settings__close" id="mapSettingsClose" aria-label="Закрыть">✕</button>
+          </div>
+          <label class="map-settings__row">
+            <span>Карта</span>
+            <select class="map-settings__select" id="mapSourceSelect"></select>
+          </label>
+          <div id="mapCacheRows">
+            <label class="map-settings__row">
+              <span>Кеш снимков</span>
+              <select class="map-settings__select" id="mapCacheLimit"></select>
+            </label>
+            <div class="map-settings__row">
+              <span id="mapCacheUsage">Занято: —</span>
+              <button type="button" class="map-settings__clear" id="mapCacheClear">Очистить</button>
+            </div>
+            <p class="map-settings__status" id="mapCacheStatus"></p>
+          </div>
+          <p class="map-settings__hint">Снимки сохраняются на этом устройстве по мере просмотра и потом видны без сети.</p>
         </div>
       </div>
       <div id="mapFreqRibbon" class="map-view__freq-ribbon"></div>
@@ -269,8 +304,12 @@
   <script src="lib/satellite.min.js"></script>
   <script src="lib/d3.min.js"></script>
   <script src="lib/topojson.min.js"></script>
+  <script src="lib/leaflet.js"></script>
   <script src="tle.js"></script>
   <script src="gps-service.js"></script>
+  <script src="tile-store.js"></script>
+  <script src="tile-sources.js"></script>
+  <script src="map-geo.js"></script>
   <script src="map.js"></script>
   <script src="map-render.js"></script>
   <script src="ar-render.js"></script>

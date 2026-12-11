@@ -1,11 +1,17 @@
 /**
  * SatContact — Модуль 2: Интерактивная карта (map.js)
- * Телеметрия, NORAD-фокус, HUD. Координаты — из SatContactGps.
+ * Телеметрия, NORAD-фокус, HUD, кнопки карты и её настройки (источник подложки, кеш снимков).
+ * Координаты — из SatContactGps.
  */
 (function () {
   'use strict';
 
   const HUD_UPDATE_MS = 1000;
+  const USAGE_REFRESH_MS = 2000;
+  // Пределы кеша 2 и 5 ГБ видны в списке, но выключены до замера скорости большого кеша на телефоне
+  // (решение владельца 11.12.2026). Включить — поставить true.
+  const BIG_LIMITS_ENABLED = false;
+  const BIG_LIMIT_FROM = 2e9;
   const TELEMETRY_EMPTY_PLACEHOLDER = '—';
   const TELEMETRY_MULTI_AZ_EL_PLACEHOLDER = '---';
   const TELEMETRY_MULTI_DISTANCE_PLACEHOLDER = '----';
@@ -27,6 +33,153 @@
   let mapAzimuth, mapElevation, mapDistance;
   let mapGpsIndicator, mapGpsCoords, mapGpsAge, mapGpsNetBtn;
   let mapManualCoordsInput, mapManualWriteBtn;
+  let mapSettings, mapSourceSelect, mapCacheLimit, mapCacheUsage, mapCacheStatus, mapCacheRows;
+  let toolsBound = false;
+  let usageTimerId = null;
+
+  /* ====== Кнопки карты и настройки ====== */
+
+  function tileStore() { return window.SatContactTileStore || null; }
+  function tileSources() { return window.SatContactTileSources || null; }
+
+  /** 500 000 000 → «500 МБ», 1 500 000 000 → «1,5 ГБ», 12 340 000 → «12,3 МБ» */
+  function formatBytes(bytes) {
+    if (!isFinite(bytes) || bytes < 0) return '—';
+    const big = bytes >= 1e9;
+    const value = bytes / (big ? 1e9 : 1e6);
+    const digits = (value >= 100 || Math.abs(value - Math.round(value)) < 0.05) ? 0 : 1;
+    return value.toFixed(digits).replace('.', ',') + (big ? ' ГБ' : ' МБ');
+  }
+
+  function pluralTiles(n) {
+    const d = n % 10, h = n % 100;
+    if (d === 1 && h !== 11) return n + ' плитка';
+    if (d >= 2 && d <= 4 && (h < 12 || h > 14)) return n + ' плитки';
+    return n + ' плиток';
+  }
+
+  function fillSourceSelect() {
+    const ts = tileSources();
+    if (!mapSourceSelect || !ts) return;
+    const selected = ts.getSelectedId();
+    mapSourceSelect.textContent = '';
+    ts.list().forEach((src) => {
+      const opt = document.createElement('option');
+      opt.value = src.id;
+      opt.textContent = src.name;
+      if (src.id === selected) opt.selected = true;
+      mapSourceSelect.appendChild(opt);
+    });
+  }
+
+  function fillLimitSelect() {
+    const store = tileStore();
+    if (!mapCacheLimit || !store) return;
+    const current = store.getLimit();
+    const limits = Array.prototype.slice.call(store.LIMITS || []);
+    mapCacheLimit.textContent = '';
+    if (limits.indexOf(current) === -1) limits.push(current); // сохранённое значение не из списка
+    limits.sort((a, b) => a - b);
+    limits.forEach((bytes) => {
+      const opt = document.createElement('option');
+      opt.value = String(bytes);
+      const off = !BIG_LIMITS_ENABLED && bytes >= BIG_LIMIT_FROM && bytes !== current;
+      opt.textContent = formatBytes(bytes) + (off ? ' — после проверки' : '');
+      opt.disabled = off;
+      if (bytes === current) opt.selected = true;
+      mapCacheLimit.appendChild(opt);
+    });
+  }
+
+  function refreshCacheInfo() {
+    const store = tileStore();
+    if (!store || !mapCacheUsage) return;
+    store.getUsage().then((u) => {
+      if (!mapCacheUsage) return;
+      mapCacheUsage.textContent = 'Занято: ' + formatBytes(u.bytes) + ' из ' + formatBytes(u.limit) +
+        ' · ' + pluralTiles(u.tiles);
+    }, () => {
+      if (mapCacheUsage) mapCacheUsage.textContent = 'Занято: —';
+    });
+    store.storageStatus().then((st) => {
+      if (!mapCacheStatus) return;
+      mapCacheStatus.textContent = st.reason || '';
+      mapCacheStatus.classList.toggle('map-settings__status--warn', !st.available);
+    }, () => {});
+  }
+
+  function stopUsageTimer() {
+    if (usageTimerId) {
+      clearInterval(usageTimerId);
+      usageTimerId = null;
+    }
+  }
+
+  function setSettingsOpen(open) {
+    if (!mapSettings) return;
+    mapSettings.hidden = !open;
+    stopUsageTimer();
+    if (!open) return;
+    fillSourceSelect();
+    const hasStore = !!tileStore();
+    if (mapCacheRows) mapCacheRows.hidden = !hasStore;
+    if (hasStore) {
+      fillLimitSelect();
+      refreshCacheInfo();
+      usageTimerId = setInterval(refreshCacheInfo, USAGE_REFRESH_MS);
+    }
+  }
+
+  function onSourceChange() {
+    if (!mapSourceSelect || !window.SatContactMapRender) return;
+    if (!window.SatContactMapRender.setSource(mapSourceSelect.value)) fillSourceSelect();
+  }
+
+  function onLimitChange() {
+    const store = tileStore();
+    if (!mapCacheLimit || !store) return;
+    store.setLimit(Number(mapCacheLimit.value)).then(refreshCacheInfo, () => {
+      fillLimitSelect();
+      refreshCacheInfo();
+    });
+  }
+
+  function onCacheClear() {
+    const store = tileStore();
+    if (!store) return;
+    if (!window.confirm('Удалить все сохранённые снимки карты с этого устройства?')) return;
+    store.clear().then(refreshCacheInfo, refreshCacheInfo);
+  }
+
+  function bindMapTools() {
+    mapSettings = document.getElementById('mapSettings');
+    mapSourceSelect = document.getElementById('mapSourceSelect');
+    mapCacheLimit = document.getElementById('mapCacheLimit');
+    mapCacheUsage = document.getElementById('mapCacheUsage');
+    mapCacheStatus = document.getElementById('mapCacheStatus');
+    mapCacheRows = document.getElementById('mapCacheRows');
+    if (toolsBound) return;
+    toolsBound = true;
+
+    const on = (id, type, handler) => {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener(type, handler);
+    };
+    const render = () => window.SatContactMapRender;
+    on('mapSettingsBtn', 'click', () => setSettingsOpen(mapSettings ? mapSettings.hidden : false));
+    on('mapSettingsClose', 'click', () => setSettingsOpen(false));
+    on('mapToObserverBtn', 'click', () => { if (render()) render().goToObserver(); });
+    on('mapToSatBtn', 'click', () => { if (render()) render().goToSatellite(resolveTelemetryNoradId()); });
+    on('mapZoomInBtn', 'click', () => { if (render()) render().zoomBy(1); });
+    on('mapZoomOutBtn', 'click', () => { if (render()) render().zoomBy(-1); });
+    on('mapSourceSelect', 'change', onSourceChange);
+    on('mapCacheLimit', 'change', onLimitChange);
+    on('mapCacheClear', 'click', onCacheClear);
+    // Список источников перечитан с сайта — обновить меню, если оно открыто
+    window.addEventListener('satcontact:map-sources', () => {
+      if (mapSettings && !mapSettings.hidden) fillSourceSelect();
+    });
+  }
 
   /* ====== NORAD / Show All / Focus ====== */
 
@@ -363,6 +516,8 @@
 
     bindMapShowAllButton();
     bindMapFocusTelemetry();
+    bindMapTools();
+    setSettingsOpen(false);
 
     if (mapGpsNetBtn) {
       mapGpsNetBtn.replaceWith(mapGpsNetBtn.cloneNode(true));
@@ -400,6 +555,7 @@
   window.cleanupMap = function () {
     stopHudUpdate();
     unbindMapFocusTelemetry();
+    setSettingsOpen(false);
 
     if (netBtnFeedbackTimerId) { clearTimeout(netBtnFeedbackTimerId); netBtnFeedbackTimerId = null; }
     if (manualBtnFeedbackTimerId) { clearTimeout(manualBtnFeedbackTimerId); manualBtnFeedbackTimerId = null; }

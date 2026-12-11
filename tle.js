@@ -9,15 +9,63 @@
   const TLE_URL = 'data/tle.txt';
   let tleCache = null; // Map<noradId, { line1, line2, satrec }>
   let worker = null;
+  let requestSeq = 0;
+  const pendingRequests = new Map(); // номер запроса → { resolve, empty, fallback }
+
+  /**
+   * Worker сломался: дальше расчёт идёт в основном потоке, а запросы, которые ждали ответа,
+   * завершаются тем же расчётом — ни один не остаётся висеть.
+   */
+  function failWorker(err) {
+    if (!worker) return;
+    console.error('TLE Worker error, falling back to sync mode:', err);
+    const broken = worker;
+    worker = null;
+    try { broken.terminate(); } catch (e) { /* уже остановлен */ }
+    const waiting = Array.from(pendingRequests.values());
+    pendingRequests.clear();
+    waiting.forEach((p) => {
+      let result = p.empty;
+      try { result = p.fallback(); } catch (e) { result = p.empty; }
+      p.resolve(result);
+    });
+  }
+
+  /** Ответ Worker находит свой запрос по номеру requestId */
+  function onWorkerMessage(e) {
+    const data = e && e.data;
+    if (!data || data.requestId == null) return;
+    const p = pendingRequests.get(data.requestId);
+    if (!p) return;
+    pendingRequests.delete(data.requestId);
+    p.resolve(data.trajectories || p.empty);
+  }
+
+  /**
+   * Запрос к Worker с номером. empty — ответ, если Worker ничего не прислал; fallback — тот же
+   * расчёт в основном потоке на случай сбоя Worker.
+   */
+  function askWorker(message, empty, fallback) {
+    return new Promise((resolve) => {
+      const id = ++requestSeq;
+      pendingRequests.set(id, { resolve, empty, fallback });
+      message.requestId = id;
+      try {
+        worker.postMessage(message);
+      } catch (e) {
+        failWorker(e);
+      }
+    });
+  }
 
   try {
     const base = window.SatContactResolveUrl ? window.SatContactResolveUrl('') : './';
     worker = new Worker(base + 'tle-worker.js');
-    worker.onerror = function (err) {
-      console.error('TLE Worker error, falling back to sync mode:', err);
-      worker = null;
-    };
+    worker.onerror = failWorker;
+    worker.onmessageerror = failWorker;
+    worker.onmessage = onWorkerMessage;
   } catch (e) {
+    worker = null;
     console.warn('tle.js: Worker недоступен, орбиты будут считаться в основном потоке', e);
   }
 
@@ -205,6 +253,16 @@
   }
 
   /**
+   * Шаг суточной траектории в минутах: сотая доля периода, от 1 до 5 мин. У низких спутников
+   * (виток ~1,5 ч) — 1 мин, иначе на приближенной карте значок сходит со своей линии;
+   * у геостационаров — 5 мин. Копия — в tle-worker.js.
+   */
+  function trajectoryStepMin(satrec) {
+    const periodMin = (satrec && satrec.no > 0) ? (2 * Math.PI) / satrec.no : 1440;
+    return Math.min(5, Math.max(1, Math.round(periodMin / 100)));
+  }
+
+  /**
    * Расчёт траектории 24ч в основном потоке (fallback при отсутствии Worker).
    * Разбивает на сегменты при пересечении 180° меридиана (MultiLineString).
    */
@@ -217,8 +275,9 @@
     const segments = [];
     let currentSegment = [];
     let lastLon = null;
+    const stepMin = trajectoryStepMin(tleData.satrec);
 
-    for (let t = 0; t < 24 * 60; t += 5) {
+    for (let t = 0; t < 24 * 60; t += stepMin) {
       const d = new Date(date.getTime() + t * 60 * 1000);
       const r = computeSatellite(tleData, observer, d);
       if (r) {
@@ -241,19 +300,11 @@
    */
   function requestTrajectories(noradIds) {
     const ids = noradIds || [];
+    const sync = () => ids.map((id) => getTrajectory24hSync(id));
     if (worker) {
-      return new Promise((resolve) => {
-        const handler = (e) => {
-          if (e.data && e.data.type === 'TRAJECTORIES_READY') {
-            worker.removeEventListener('message', handler);
-            resolve(e.data.trajectories || []);
-          }
-        };
-        worker.addEventListener('message', handler);
-        worker.postMessage({ type: 'CALCULATE_TRAJECTORIES', noradIds: ids });
-      });
+      return askWorker({ type: 'CALCULATE_TRAJECTORIES', noradIds: ids }, [], sync);
     }
-    return Promise.resolve(ids.map((id) => getTrajectory24hSync(id)));
+    return Promise.resolve(sync());
   }
 
   /**
@@ -292,38 +343,34 @@
     const ids = noradIds || [];
     const pts = pointsPerSat || 120;
     const obs = observer || { latitude: 0, longitude: 0, altitude: 0 };
+    const sync = () => {
+      const result = {};
+      for (let i = 0; i < ids.length; i++) {
+        result[ids[i]] = getArTrajectorySync(ids[i], obs, pts, 2);
+      }
+      return result;
+    };
     if (worker) {
-      return new Promise((resolve) => {
-        const handler = (e) => {
-          if (e.data && e.data.type === 'AR_TRAJECTORIES_READY') {
-            worker.removeEventListener('message', handler);
-            resolve(e.data.trajectories || {});
-          }
-        };
-        worker.addEventListener('message', handler);
-        worker.postMessage({
-          type: 'CALCULATE_AR_TRAJECTORIES',
-          noradIds: ids,
-          observer: obs,
-          pointsPerSat: pts,
-          elevationCutoff: 2
-        });
-      });
+      return askWorker({
+        type: 'CALCULATE_AR_TRAJECTORIES',
+        noradIds: ids,
+        observer: obs,
+        pointsPerSat: pts,
+        elevationCutoff: 2
+      }, {}, sync);
     }
-    const result = {};
-    for (let i = 0; i < ids.length; i++) {
-      result[ids[i]] = getArTrajectorySync(ids[i], obs, pts, 2);
-    }
-    return Promise.resolve(result);
+    return Promise.resolve(sync());
   }
 
   /**
-   * Форматирование азимута: 145.2° ЮВ
+   * Форматирование азимута: 145.2° ЮВ. Сторона света — ближайшая из восьми:
+   * 0° — С, 45° — СВ, 90° — В, 180° — Ю, 270° — З.
    */
   function formatAzimuth(deg) {
     if (deg == null || isNaN(deg)) return '—';
     const dirs = ['С', 'СВ', 'В', 'ЮВ', 'Ю', 'ЮЗ', 'З', 'СЗ'];
-    const idx = Math.round(((deg + 22.5) % 360) / 45) % 8;
+    const norm = ((deg % 360) + 360) % 360;
+    const idx = Math.round(norm / 45) % 8;
     return `${deg.toFixed(1)}° ${dirs[idx]}`;
   }
 

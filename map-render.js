@@ -1,16 +1,35 @@
 /**
- * SatContact — Модуль 2: D3-картография (map-render.js)
- * Отрисовка Земли, линии терминатора, огней городов, орбит, маркеров.
- * Canvas-рендер для 60 FPS на слабых мобильных устройствах, оффлайн.
+ * SatContact — Модуль 2: рисование карты (map-render.js)
+ * Leaflet ведёт плитки, жесты и уровни. Плитку слой берёт только через SatContactTileSources.getTile —
+ * свой кеш и поставщик внутри. Под плитками — свой холст с рисованной картой (океан, суша; на «Схеме» —
+ * ночная тень, терминатор, огни городов): запас без сети и там, где плитки нет. Поверх плиток — свой
+ * холст: орбиты, зоны покрытия, значки с подписями, точка пользователя, кольца 300 м и 1 км и линия
+ * к спутнику. Всё считается в экранных координатах: точка = «мировые пиксели» уровня минус левый
+ * верхний угол окна (map-geo.js) — так рисунок стоит на месте до 19-го уровня.
  */
 
 (function () {
   'use strict';
 
+  const Geo = window.SatContactMapGeo;
+
   const WORLD_URL = 'data/countries-50m.json';
-  const EARTH_RADIUS_KM = 6378.135;
   const FAST_LOOP_MS = 1000;
   const SLOW_LOOP_MS = 60000;
+  const MAX_ZOOM = 19;
+  const ZOOM_ANIMATION = true;       // плавная смена уровня; холсты на это время двигает CSS
+  const ZOOM_ANIM_MS = 250;          // длительность перехода Leaflet (leaflet.css)
+  const ENTRY_MAX_ZOOM = 6;          // при входе «спутник и я в кадре» — не глубже
+  const SAT_VIEW_MAX_ZOOM = 4;       // кнопка «к спутнику» — не глубже
+  const LINE_LEG_M = 5000;           // первый отрезок линии — строго по азимуту
+  const RINGS_M = [300, 1000];       // кольца вокруг пользователя: ориентир не ближе 300 м
+  const RING_MIN_PX = 40;            // кольцо мельче не рисуется
+  const ICON_PX = 26;
+  const ICON_FOCUS_PX = 30;
+  const HIT_PX = 28;
+  const FOOTPRINT_FILL_MAX_ZOOM = 8; // глубже заливка зоны покрытия только мешала бы снимку
+  const ANCESTOR_MAX_DEPTH = 8;      // на сколько уровней вверх искать плитку-родителя
+  const SMALL_WORLD_PX = 4096;       // мир не шире — рисунок строится сразу на весь мир
 
   const MAJOR_CITIES = [
     { name: 'Moscow', lat: 55.75, lon: 37.61 },
@@ -104,9 +123,14 @@
     nightBorder: 'rgba(255,255,255,0.25)',
     terminatorLine: 'rgba(255,255,255,0.35)',
     orbit: 'rgba(82, 136, 193, 0.6)',
+    orbitHalo: 'rgba(0, 0, 0, 0.3)',
     footprint: 'rgba(154, 205, 50, 0.15)',
     marker: '#5288c1',
-    observer: '#81c784'
+    observer: '#81c784',
+    line: '#ffd54f',
+    lineHalo: 'rgba(0, 0, 0, 0.65)',
+    ring: 'rgba(255, 255, 255, 0.9)',
+    ringHalo: 'rgba(0, 0, 0, 0.5)'
   };
 
   /** Палитра цветов орбит и маркеров для различения спутников */
@@ -125,64 +149,71 @@
 
   window.SatContactOrbitPalette = ORBIT_PALETTE;
 
-  let canvas, ctx, projection, path;
+  let containerEl = null;
+  let map = null;
+  let baseCanvas = null, baseCtx = null;
+  let overlayCanvas = null, overlayCtx = null;
   let resizeObserver = null;
-  let topology = null;
-  let countriesGeo = null;
   let fastLoopId = null;
   let slowLoopId = null;
+  let zoomAnimTimer = null;
+  let zoomAnimating = false;
+  let width = 0, height = 0, dpr = 1;
+
+  let tileLayer = null;
+  let currentSource = null;          // запись источника из SatContactTileSources
+  let tileStats = null;
+  let landRings = null;              // суша: кольца в долях мира, считаются один раз
+  let landLoading = null;
+
   let lastNoradIds = [];
-  let width = 0;
-  let height = 0;
-  let dpr = 1;
-  let currentTransform = d3.zoomIdentity;
-  let zoomBehavior = null;
-
-  /** Состояние для рендера (обновляется в циклах) */
-  let currentSunPos = null;
-  let terminatorShadowGeo = null;
-  let terminatorLineGeo = null;
-  let activeSatellites = [];
-  let cachedOrbitGeos = [];
-  let observerPos = null;
-
-  let cachedLandPath2D = null;
-  let cachedTerminatorShadowPath2D = null;
-  let cachedTerminatorLinePath2D = null;
-  let observerBaseXY = null;
   let focusedNoradIds = new Set();
+  let activeSatellites = [];
+  let orbitData = [];                // [{ segments, color }] — ответ расчёта траекторий
+  let observerPos = null;            // { lat, lon }
+  let lineState = null;              // линия к спутнику: { noradId, azimuth, elevation, obs, sub }
+  let sunPos = null;
+  let nightCities = [];
+  let cache = null;                  // готовые контуры для текущего вида (buildCache)
+  let userInteracted = false;
+  let generation = 0;                // растёт при каждом init/destroy: старые ответы не трогают новую карту
 
-  /**
-   * Позиция Солнца (подсолнечная точка) по UTC. Без API, чистая математика.
-   */
-  function getSunPosition(date) {
-    const utcHours = date.getUTCHours() + date.getUTCMinutes() / 60 + date.getUTCSeconds() / 3600;
-    const lon = 180 - 15 * utcHours;
-    const startOfYear = new Date(Date.UTC(date.getUTCFullYear(), 0, 0));
-    const dayOfYear = Math.floor((date - startOfYear) / 86400000);
-    const lat = 23.45 * Math.sin((2 * Math.PI / 365.25) * (dayOfYear - 81));
-    return { lon: ((lon + 540) % 360) - 180, lat };
+  /* ====== Мелочи ====== */
+
+  function tileSources() { return window.SatContactTileSources || null; }
+
+  function noradIdsEqual(a, b) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
   }
 
-  /**
-   * Радиус footprint в градусах (угловое расстояние на поверхности Земли от надира до горизонта).
-   * β = arccos(R/(R+h)) — угол в центре Земли между подспутниковой точкой и точкой горизонта.
-   * Ранее ошибочно использовался arcsin (угол от спутника к горизонту θ = 90°−β), что давало ~2.7× завышенный радиус.
-   */
-  function footprintRadiusDeg(heightKm) {
-    if (!heightKm || heightKm <= 0) return 0;
-    const halfAngle = Math.acos(EARTH_RADIUS_KM / (EARTH_RADIUS_KM + heightKm));
-    return (halfAngle * 180) / Math.PI;
+  function dispatchFocusChange() {
+    window.dispatchEvent(new CustomEvent('satcontact:map-focus', {
+      detail: { focusedIds: Array.from(focusedNoradIds) }
+    }));
   }
 
-  /** Fallback: угловое расстояние в радианах (вход в градусах) */
-  function geoDistanceFallback(a, b) {
-    const λ1 = a[0] * Math.PI / 180, φ1 = a[1] * Math.PI / 180;
-    const λ2 = b[0] * Math.PI / 180, φ2 = b[1] * Math.PI / 180;
-    const Δφ = φ2 - φ1, Δλ = λ2 - λ1;
-    const x = Math.sin(Δφ / 2) ** 2 + Math.cos(φ1) * Math.cos(φ2) * Math.sin(Δλ / 2) ** 2;
-    return 2 * Math.atan2(Math.sqrt(x), Math.sqrt(1 - x));
+  function isScheme() {
+    return !currentSource || currentSource.kind === 'drawn';
   }
+
+  function minZoomForWidth(w) {
+    return Math.max(0, Math.log(Math.max(w, 1) / Geo.TILE_SIZE) / Math.LN2);
+  }
+
+  /** Вид карты сейчас: уровень и «мировые пиксели» левого верхнего угла окна */
+  function viewParams() {
+    const tl = map.getPixelBounds().min;
+    return { z: map.getZoom(), tlx: tl.x, tly: tl.y };
+  }
+
+  function screenX(lon, v) { return Geo.lonToX(lon, v.z) - v.tlx; }
+  function screenY(lat, v) { return Geo.latToY(lat, v.z) - v.tly; }
+
+  /* ====== Суша: один раз в доли мира ====== */
 
   function topoToGeo(topology, objectName) {
     const obj = topology.objects[objectName];
@@ -193,14 +224,505 @@
     return featureFn(topology, obj);
   }
 
+  function prepareLand(geo) {
+    const rings = [];
+    function addRing(coords) {
+      const n = coords.length;
+      if (n < 3) return;
+      const x = new Float64Array(n), y = new Float64Array(n);
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (let i = 0; i < n; i++) {
+        const ux = Geo.lonToUnit(coords[i][0]);
+        const uy = Geo.latToUnit(coords[i][1]);
+        x[i] = ux; y[i] = uy;
+        if (ux < minX) minX = ux;
+        if (ux > maxX) maxX = ux;
+        if (uy < minY) minY = uy;
+        if (uy > maxY) maxY = uy;
+      }
+      rings.push({ x, y, n, minX, maxX, minY, maxY });
+    }
+    function addGeometry(g) {
+      if (!g) return;
+      if (g.type === 'Polygon') g.coordinates.forEach(addRing);
+      else if (g.type === 'MultiPolygon') g.coordinates.forEach((poly) => poly.forEach(addRing));
+      else if (g.type === 'GeometryCollection') (g.geometries || []).forEach(addGeometry);
+    }
+    if (geo.type === 'FeatureCollection') geo.features.forEach((f) => addGeometry(f.geometry));
+    else if (geo.type === 'Feature') addGeometry(geo.geometry);
+    else addGeometry(geo);
+    return rings;
+  }
+
+  function loadLand() {
+    if (landRings || landLoading) return landLoading || Promise.resolve();
+    landLoading = (async function () {
+      try {
+        const res = await fetch(window.SatContactResolveUrl(WORLD_URL));
+        if (!res.ok) return;
+        const topology = await res.json();
+        const geo = topoToGeo(topology, 'countries') || topoToGeo(topology, 'land');
+        if (geo) landRings = prepareLand(geo);
+      } catch (e) {
+        console.warn('map-render: не удалось загрузить карту', e);
+      } finally {
+        landLoading = null;
+      }
+    })();
+    return landLoading;
+  }
+
+  /* ====== Готовые контуры для текущего вида ====== */
+
+  // Контуры (суша, тень, орбиты, зоны покрытия) строятся в координатах окна на момент постройки
+  // с запасом в один экран и при сдвиге карты только переносятся. Перестройка — когда окно вышло
+  // за запас, сменился уровень или данные.
+
+  function cacheScale(v) {
+    return Math.pow(2, v.z - cache.z);
+  }
+
+  function cacheValid(v) {
+    if (!cache) return false;
+    const s = cacheScale(v);
+    if (s < 0.5 || s > 2) return false;
+    const lx0 = v.tlx / s - cache.ox;
+    const ly0 = v.tly / s - cache.oy;
+    return lx0 >= cache.x0 && ly0 >= cache.y0 &&
+      lx0 + width / s <= cache.x1 && ly0 + height / s <= cache.y1;
+  }
+
+  function buildCache(v) {
+    const margin = Math.max(width, height);
+    const c = {
+      z: v.z, ox: v.tlx, oy: v.tly,
+      x0: -margin, y0: -margin, x1: width + margin, y1: height + margin,
+      land: null, shadow: null, terminator: null, orbits: [], footprints: new Map()
+    };
+    const ws = Geo.worldSize(v.z);
+    if (ws <= SMALL_WORLD_PX) {
+      c.x0 = Math.min(c.x0, -c.ox - 2);
+      c.y0 = Math.min(c.y0, -c.oy - 2);
+      c.x1 = Math.max(c.x1, ws - c.ox + 2);
+      c.y1 = Math.max(c.y1, ws - c.oy + 2);
+    }
+    cache = c;
+    c.land = buildLandPath(c);
+    buildTerminator(c);
+    buildOrbits(c);
+    buildFootprints(c);
+  }
+
+  function buildLandPath(c) {
+    if (!landRings) return null;
+    const ws = Geo.worldSize(c.z);
+    const p = new Path2D();
+    for (let r = 0; r < landRings.length; r++) {
+      const ring = landRings[r];
+      const bx0 = ring.minX * ws - c.ox, bx1 = ring.maxX * ws - c.ox;
+      const by0 = ring.minY * ws - c.oy, by1 = ring.maxY * ws - c.oy;
+      if (bx1 < c.x0 || bx0 > c.x1 || by1 < c.y0 || by0 > c.y1) continue;
+      if (bx1 - bx0 < 0.4 && by1 - by0 < 0.4) continue; // остров меньше пикселя
+      const n = ring.n;
+      if (bx0 >= c.x0 && bx1 <= c.x1 && by0 >= c.y0 && by1 <= c.y1) {
+        let lx = ring.x[0] * ws - c.ox, ly = ring.y[0] * ws - c.oy;
+        p.moveTo(lx, ly);
+        for (let i = 1; i < n; i++) {
+          const x = ring.x[i] * ws - c.ox, y = ring.y[i] * ws - c.oy;
+          if (i < n - 1 && Math.abs(x - lx) < 0.35 && Math.abs(y - ly) < 0.35) continue;
+          p.lineTo(x, y);
+          lx = x; ly = y;
+        }
+        p.closePath();
+      } else {
+        // кольцо выходит за запас: обрезать, иначе на глубоких уровнях координаты огромны
+        const pts = new Array(n * 2);
+        for (let i = 0; i < n; i++) {
+          pts[i * 2] = ring.x[i] * ws - c.ox;
+          pts[i * 2 + 1] = ring.y[i] * ws - c.oy;
+        }
+        const cl = Geo.clipPolygon(pts, c.x0, c.y0, c.x1, c.y1);
+        if (cl.length < 6) continue;
+        p.moveTo(cl[0], cl[1]);
+        for (let i = 2; i < cl.length; i += 2) p.lineTo(cl[i], cl[i + 1]);
+        p.closePath();
+      }
+    }
+    return p;
+  }
+
+  /** Проекция d3 в координатах контуров: то же, что плитки (Web Mercator), с обрезкой по запасу */
+  function cacheProjection(c, precision) {
+    const ws = Geo.worldSize(c.z);
+    return d3.geoMercator()
+      .scale(ws / (2 * Math.PI))
+      .translate([ws / 2 - c.ox, ws / 2 - c.oy])
+      .clipExtent([[c.x0, c.y0], [c.x1, c.y1]])
+      .precision(precision);
+  }
+
+  // На глубоких уровнях d3 дробил бы каждую сторону многоугольника до пикселя ещё до обрезки —
+  // тысячи точек; там хватает прямых сторон (precision 0).
+  function shapePrecision(c) {
+    return c.z > 7 ? 0 : 0.5;
+  }
+
+  function buildTerminator(c) {
+    c.shadow = null;
+    c.terminator = null;
+    if (!sunPos || !isScheme()) return;
+    const proj = cacheProjection(c, shapePrecision(c));
+    let antiLon = sunPos.lon + 180;
+    if (antiLon > 180) antiLon -= 360;
+    const shadowGeo = d3.geoCircle().center([antiLon, -sunPos.lat]).radius(90).precision(2)();
+    const lineGeo = d3.geoCircle().center([sunPos.lon, sunPos.lat]).radius(90).precision(2)();
+    c.shadow = new Path2D();
+    d3.geoPath(proj, c.shadow)(shadowGeo);
+    c.terminator = new Path2D();
+    d3.geoPath(proj, c.terminator)({ type: 'LineString', coordinates: lineGeo.coordinates[0] });
+  }
+
+  /**
+   * Орбита к рисованию: на глубоких уровнях остаются только отрезки рядом с окном (иначе d3
+   * дробит всю орбиту), точки ближе полупикселя друг к другу сливаются.
+   */
+  function prepareOrbitSegments(c, segments) {
+    const out = [];
+    const cull = c.z > 5;
+    for (let s = 0; s < segments.length; s++) {
+      const seg = segments[s];
+      const n = seg.length;
+      if (n < 2) continue;
+      let run = null;
+      let px = Geo.lonToX(seg[0][0], c.z) - c.ox;
+      let py = Geo.latToY(seg[0][1], c.z) - c.oy;
+      let lastX = 0, lastY = 0;
+      for (let i = 1; i < n; i++) {
+        const x = Geo.lonToX(seg[i][0], c.z) - c.ox;
+        const y = Geo.latToY(seg[i][1], c.z) - c.oy;
+        let near = true;
+        if (cull) {
+          const pad = 0.25 * (Math.abs(x - px) + Math.abs(y - py)) + 64;
+          near = !(Math.max(px, x) + pad < c.x0 || Math.min(px, x) - pad > c.x1 ||
+            Math.max(py, y) + pad < c.y0 || Math.min(py, y) - pad > c.y1);
+        }
+        if (near) {
+          if (!run) {
+            run = [seg[i - 1]];
+            lastX = px; lastY = py;
+          }
+          if (i === n - 1 || Math.abs(x - lastX) >= 0.5 || Math.abs(y - lastY) >= 0.5) {
+            run.push(seg[i]);
+            lastX = x; lastY = y;
+          }
+        } else if (run) {
+          if (run.length > 1) out.push(run);
+          run = null;
+        }
+        px = x; py = y;
+      }
+      if (run && run.length > 1) out.push(run);
+    }
+    return out;
+  }
+
+  function buildOrbits(c) {
+    c.orbits = [];
+    if (!orbitData.length) return;
+    const proj = cacheProjection(c, 0.5);
+    orbitData.forEach((item) => {
+      const coords = prepareOrbitSegments(c, item.segments);
+      if (!coords.length) return;
+      const path = new Path2D();
+      d3.geoPath(proj, path)({ type: 'MultiLineString', coordinates: coords });
+      c.orbits.push({ path, color: item.color });
+    });
+  }
+
+  function buildFootprints(c) {
+    c.footprints = new Map();
+    const proj = cacheProjection(c, shapePrecision(c));
+    activeSatellites.forEach((sat) => {
+      if (!sat.focused || !sat.pos || !(sat.footprintDeg > 0)) return;
+      const geo = d3.geoCircle().center([sat.pos.lon, sat.pos.lat]).radius(sat.footprintDeg).precision(1)();
+      const fill = new Path2D();
+      d3.geoPath(proj, fill)(geo);
+      const edge = new Path2D();
+      d3.geoPath(proj, edge)({ type: 'LineString', coordinates: geo.coordinates[0] });
+      c.footprints.set(sat.noradId, { fill, edge, color: sat.orbitColor });
+    });
+  }
+
+  /* ====== Слой плиток ====== */
+
+  function resetTileStats() {
+    tileStats = { cache: 0, net: 0, ancestor: 0, failed: 0, reasons: {}, lastNetOk: 0, lastNetFail: 0 };
+  }
+
+  function decodeBlob(blob) {
+    if (typeof createImageBitmap === 'function') return createImageBitmap(blob);
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(blob);
+      const img = new Image();
+      img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('decode')); };
+      img.src = url;
+    });
+  }
+
+  /** Рисует плитку в холст. depth > 0 — из плитки-родителя: её четверть (или меньше), растянутая */
+  function drawTileImage(el, blob, depth, x, y) {
+    return decodeBlob(blob).then((img) => {
+      const ctx = el.getContext('2d');
+      if (!ctx) throw new Error('canvas');
+      const size = Geo.TILE_SIZE;
+      if (!depth) {
+        ctx.drawImage(img, 0, 0, size, size);
+      } else {
+        const parts = 1 << depth;
+        const sw = img.width / parts, sh = img.height / parts;
+        ctx.drawImage(img, (x & (parts - 1)) * sw, (y & (parts - 1)) * sh, sw, sh, 0, 0, size, size);
+      }
+      if (typeof img.close === 'function') img.close();
+    });
+  }
+
+  // Плитку-родителя можно искать даром, только когда запросов к поставщику всё равно не будет:
+  // сети нет или источник на паузе после отказов — тогда getTile отвечает из кеша или сразу отказом.
+  function lookupIsFree(sourceId) {
+    const ts = tileSources();
+    return (window.navigator && window.navigator.onLine === false) || (ts && ts.isPaused(sourceId));
+  }
+
+  function fromAncestor(sourceId, z, x, y, el, signal, reason) {
+    const ts = tileSources();
+    const src = ts.get(sourceId);
+    const minZoom = src && typeof src.minZoom === 'number' ? src.minZoom : 0;
+    let depth = 1;
+    function step() {
+      const az = z - depth;
+      if (az < minZoom || depth > ANCESTOR_MAX_DEPTH) return Promise.resolve({ ok: false, reason });
+      if (signal.aborted) return Promise.resolve({ ok: false, reason: 'aborted' });
+      return ts.getTile(sourceId, az, x >> depth, y >> depth, { signal }).then((res) => {
+        if (res.blob) {
+          return drawTileImage(el, res.blob, depth, x, y).then(
+            () => ({ ok: true, from: 'ancestor', depth, sourceReason: reason }),
+            () => ({ ok: false, reason: 'decode' })
+          );
+        }
+        if (res.reason === 'placeholder' || (res.reason === 'network' && lookupIsFree(sourceId))) {
+          depth += 1;
+          return step();
+        }
+        return { ok: false, reason: res.reason === 'aborted' ? 'aborted' : reason };
+      });
+    }
+    return step();
+  }
+
+  /**
+   * Плитка в холст: своя; вместо заглушки поставщика «нет снимка» — растянутый родитель; без сети —
+   * родитель из кеша, если он там есть. Не получилось — холст остаётся пустым и скрытым, сквозь
+   * него видна рисованная карта.
+   */
+  function loadTile(sourceId, z, x, y, el, signal) {
+    const ts = tileSources();
+    return ts.getTile(sourceId, z, x, y, { signal }).then((res) => {
+      if (res.blob) {
+        return drawTileImage(el, res.blob, 0, x, y).then(
+          () => ({ ok: true, from: res.from }),
+          () => ({ ok: false, reason: 'decode' })
+        );
+      }
+      if (res.reason === 'placeholder' || (res.reason === 'network' && lookupIsFree(sourceId))) {
+        return fromAncestor(sourceId, z, x, y, el, signal, res.reason);
+      }
+      return { ok: false, reason: res.reason };
+    });
+  }
+
+  function noteTileResult(sourceId, info) {
+    if (!tileStats || !currentSource || currentSource.id !== sourceId) return;
+    if (info.ok) {
+      if (info.from === 'net') { tileStats.net += 1; tileStats.lastNetOk = Date.now(); }
+      else if (info.from === 'cache') tileStats.cache += 1;
+      else tileStats.ancestor += 1;
+      if (info.from === 'ancestor' && info.sourceReason === 'network') tileStats.lastNetFail = Date.now();
+    } else if (info.reason !== 'aborted') {
+      tileStats.failed += 1;
+      tileStats.reasons[info.reason] = (tileStats.reasons[info.reason] || 0) + 1;
+      if (info.reason === 'network') tileStats.lastNetFail = Date.now();
+    }
+    updateNotice();
+  }
+
+  let SatTileLayer = null;
+
+  function defineTileLayer() {
+    if (SatTileLayer) return;
+    SatTileLayer = L.GridLayer.extend({
+      initialize: function (sourceId, options) {
+        this._scSourceId = sourceId;
+        L.setOptions(this, options);
+      },
+
+      createTile: function (coords, done) {
+        const el = document.createElement('canvas');
+        el.width = Geo.TILE_SIZE;
+        el.height = Geo.TILE_SIZE;
+        const ctrl = new AbortController();
+        el._scAbort = ctrl;
+        const sourceId = this._scSourceId;
+        loadTile(sourceId, coords.z, coords.x, coords.y, el, ctrl.signal).then((info) => {
+          noteTileResult(sourceId, info);
+          done(info.ok ? null : new Error(info.reason), el);
+        }, (err) => {
+          noteTileResult(sourceId, { ok: false, reason: 'error' });
+          done(err, el);
+        });
+        return el;
+      },
+
+      // Leaflet зовёт это при смене уровня: плитки прежнего уровня, которые ещё не пришли, не нужны
+      _abortLoading: function () {
+        for (const key in this._tiles) {
+          const tile = this._tiles[key];
+          if (tile.coords.z !== this._tileZoom && !tile.loaded) {
+            if (tile.el._scAbort) tile.el._scAbort.abort();
+            L.DomUtil.remove(tile.el);
+            delete this._tiles[key];
+            this.fire('tileabort', { tile: tile.el, coords: tile.coords });
+          }
+        }
+      }
+    });
+  }
+
+  function onTileUnload(e) {
+    // плитка ушла с экрана: её запрос к поставщику отменяется
+    if (e.tile && e.tile._scAbort) e.tile._scAbort.abort();
+  }
+
+  /** Поставить источник подложки: «Схема» — без слоя плиток, остальные — слой со своим кешем */
+  function applySource(id) {
+    const ts = tileSources();
+    if (!map) return;
+    const src = (ts && (ts.get(id) || ts.get(ts.getSelectedId()))) || null;
+    currentSource = src;
+    if (tileLayer) {
+      tileLayer.off('tileunload', onTileUnload);
+      map.removeLayer(tileLayer);
+      tileLayer = null;
+    }
+    resetTileStats();
+    if (src && src.kind !== 'drawn') {
+      defineTileLayer();
+      tileLayer = new SatTileLayer(src.id, {
+        tileSize: Geo.TILE_SIZE,
+        minZoom: 0,
+        maxZoom: MAX_ZOOM,
+        minNativeZoom: src.minZoom,
+        maxNativeZoom: Math.min(src.maxZoom, MAX_ZOOM),
+        noWrap: true,
+        bounds: worldBounds(),
+        keepBuffer: 1,
+        className: 'map-view__tiles'
+      });
+      tileLayer.on('tileunload', onTileUnload);
+      tileLayer.addTo(map);
+    }
+    const attr = document.getElementById('mapAttribution');
+    if (attr) {
+      attr.textContent = src && src.attribution ? src.attribution : '';
+      attr.hidden = !attr.textContent;
+    }
+    updateNotice();
+    cache = null;
+    render();
+  }
+
+  function updateNotice() {
+    const el = document.getElementById('mapNotice');
+    if (!el) return;
+    let text = '';
+    if (!isScheme() && tileStats && tileStats.lastNetFail > tileStats.lastNetOk) {
+      if (window.navigator && window.navigator.onLine === false) {
+        text = 'Нет сети: видны сохранённые снимки, где их нет — схема.';
+      } else {
+        text = 'Источник «' + currentSource.name + '» не отдаёт снимки: нет связи с ним или он не ' +
+          'разрешает загрузку. Видны сохранённые снимки, где их нет — схема.';
+      }
+    }
+    if (el.textContent !== text) el.textContent = text;
+    el.hidden = !text;
+  }
+
+  function worldBounds() {
+    return L.latLngBounds([-Geo.MAX_LAT, -180], [Geo.MAX_LAT, 180]);
+  }
+
+  /* ====== Рисованная карта под плитками ====== */
+
+  function applyCacheTransform(ctx, v) {
+    const s = cacheScale(v);
+    ctx.transform(s, 0, 0, s, cache.ox * s - v.tlx, cache.oy * s - v.tly);
+    return s;
+  }
+
+  function drawBase(v) {
+    const ctx = baseCtx;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = COLORS.dayOcean;
+    ctx.fillRect(0, 0, width, height);
+
+    ctx.save();
+    const s = applyCacheTransform(ctx, v);
+    if (cache.land) {
+      ctx.fillStyle = COLORS.dayLand;
+      ctx.fill(cache.land, 'evenodd');
+      ctx.strokeStyle = COLORS.dayBorder;
+      ctx.lineWidth = 1 / s;
+      ctx.stroke(cache.land);
+    }
+    if (cache.shadow) {
+      ctx.fillStyle = COLORS.nightOverlay;
+      ctx.fill(cache.shadow);
+      if (cache.land) {
+        ctx.strokeStyle = COLORS.nightBorder;
+        ctx.lineWidth = 1 / s;
+        ctx.stroke(cache.land);
+      }
+    }
+    if (cache.terminator) {
+      ctx.strokeStyle = COLORS.terminatorLine;
+      ctx.lineWidth = 1 / s;
+      ctx.stroke(cache.terminator);
+    }
+    ctx.restore();
+
+    if (isScheme() && nightCities.length) {
+      ctx.globalAlpha = 0.85;
+      for (let i = 0; i < nightCities.length; i++) {
+        const city = nightCities[i];
+        const x = screenX(city.lon, v), y = screenY(city.lat, v);
+        if (x < -4 || y < -4 || x > width + 4 || y > height + 4) continue;
+        const grad = ctx.createRadialGradient(x, y, 0, x, y, 2.5);
+        grad.addColorStop(0, 'rgba(255, 222, 107, 1)');
+        grad.addColorStop(0.4, 'rgba(255, 222, 107, 0.6)');
+        grad.addColorStop(1, 'rgba(255, 222, 107, 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(x, y, 2.5, 0, 2 * Math.PI);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  /* ====== Холст поверх плиток ====== */
+
   /**
    * Рисует иконку спутника: корпус, солнечные панели (крылья), параболическая антенна (к Земле), сопло Лаваля (от Земли).
-   * @param {CanvasRenderingContext2D} ctx
-   * @param {number} x - центр по X
-   * @param {number} y - центр по Y
-   * @param {number} size - масштаб иконки
-   * @param {string} fillColor - цвет заливки
-   * @param {string} strokeColor - цвет обводки
    */
   function drawSatelliteIcon(ctx, x, y, size, fillColor, strokeColor) {
     const s = size / 8;
@@ -245,414 +767,618 @@
     ctx.restore();
   }
 
-  /** Сравнение массивов noradIds (состав и порядок) */
-  function noradIdsEqual(a, b) {
-    if (a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i++) {
-      if (a[i] !== b[i]) return false;
-    }
-    return true;
-  }
-
-  function dispatchFocusChange() {
-    window.dispatchEvent(new CustomEvent('satcontact:map-focus', {
-      detail: { focusedIds: Array.from(focusedNoradIds) }
-    }));
-  }
-
   /**
-   * Инициализация Canvas-карты
+   * Точки линии к спутнику на экране: [[x, y], …] кусками (кусок рвётся там, где линия уходит
+   * далеко за окно или через 180-й меридиан). Первый отрезок — от пользователя строго по азимуту
+   * (тому же, что в HUD), дальше — дуга большого круга до подспутниковой точки.
    */
-  async function initD3Map(container) {
-    if (!container || !window.d3) return;
-
-    width = Math.max(container.clientWidth, 1);
-    height = Math.max(container.clientHeight, 1);
-
-    dpr = Math.min(window.devicePixelRatio || 1, 2);
-
-    projection = d3.geoMercator()
-      .scale(width / (2 * Math.PI))
-      .translate([width / 2, height / 2]);
-
-    canvas = d3.select(container)
-      .selectAll('canvas')
-      .data([1])
-      .join('canvas')
-      .attr('width', width * dpr)
-      .attr('height', height * dpr)
-      .style('width', width + 'px')
-      .style('height', height + 'px')
-      .style('display', 'block');
-
-    ctx = canvas.node().getContext('2d');
-    if (!ctx) return;
-
-    ctx.scale(dpr, dpr);
-    path = d3.geoPath().projection(projection);
-
-    function zoomed(event) {
-      currentTransform = event.transform;
-      renderFrame();
+  function lineScreenParts(v) {
+    const st = lineState;
+    if (!st) return null;
+    const ox = screenX(st.obs.lon, v), oy = screenY(st.obs.lat, v);
+    const sx = screenX(st.sub.lon, v), sy = screenY(st.sub.lat, v);
+    const a = Geo.toUnitVector(st.obs.lat, st.obs.lon);
+    const b = Geo.toUnitVector(st.sub.lat, st.sub.lon);
+    const groundM = Geo.angleBetween(a, b) * 6371000;
+    if (groundM < LINE_LEG_M * 1.2) {
+      // спутник почти над головой: азимут теряет смысл, линия — прямо к подспутниковой точке
+      return { parts: [[[ox, oy], [sx, sy]]], leg: null, origin: [ox, oy] };
     }
-    function onCanvasClick(event) {
-      if (event.defaultPrevented) return;
-      if (!activeSatellites.length) return;
+    const off = Geo.azimuthOffsetPx(st.obs.lat, v.z, st.azimuth, LINE_LEG_M);
+    const lx = ox + off.dx, ly = oy + off.dy;
+    const parts = [];
+    let part = [[ox, oy], [lx, ly]];
 
-      const [mouseX, mouseY] = d3.pointer(event);
-
-      let clickedSatId = null;
-
-      for (const sat of activeSatellites) {
-        if (!sat.baseXY) continue;
-        const [screenX, screenY] = currentTransform.apply(sat.baseXY);
-        const dist = Math.hypot(mouseX - screenX, mouseY - screenY);
-
-        if (dist < 24) {
-          clickedSatId = sat.noradId;
-          break;
+    const legLat = Geo.yToLat(ly + v.tly, v.z);
+    const legLon = Geo.xToLon(lx + v.tlx, v.z);
+    const from = Geo.toUnitVector(legLat, legLon);
+    const omega = Geo.angleBetween(from, b);
+    if (omega > 1e-9) {
+      const project = (t) => {
+        const ll = Geo.fromUnitVector(Geo.slerp(from, b, omega, t));
+        return [screenX(ll.lon, v), screenY(ll.lat, v), ll.lon];
+      };
+      const flush = () => {
+        if (part && part.length > 1) parts.push(part);
+        part = null;
+      };
+      const emit = (p0, p1) => {
+        if (!part) part = [[p0[0], p0[1]]];
+        part.push([p1[0], p1[1]]);
+      };
+      const divide = (p0, p1, t0, t1, depth) => {
+        const len = Math.abs(p1[0] - p0[0]) + Math.abs(p1[1] - p0[1]);
+        const pad = 0.3 * len + 50;
+        if (Math.max(p0[0], p1[0]) + pad < 0 || Math.min(p0[0], p1[0]) - pad > width ||
+            Math.max(p0[1], p1[1]) + pad < 0 || Math.min(p0[1], p1[1]) - pad > height) {
+          flush();
+          return;
         }
-      }
-
-      if (clickedSatId) {
-        if (focusedNoradIds.has(clickedSatId)) {
-          focusedNoradIds.delete(clickedSatId);
+        const wraps = Math.abs(p1[2] - p0[2]) > 180;
+        if (depth >= 16) {
+          if (wraps) flush(); else emit(p0, p1);
+          return;
+        }
+        const tm = (t0 + t1) / 2;
+        const pm = project(tm);
+        const dev = Math.abs(pm[0] - (p0[0] + p1[0]) / 2) + Math.abs(pm[1] - (p0[1] + p1[1]) / 2);
+        if (wraps || dev > 0.4) {
+          divide(p0, pm, t0, tm, depth + 1);
+          divide(pm, p1, tm, t1, depth + 1);
         } else {
-          focusedNoradIds.add(clickedSatId);
+          emit(p0, p1);
         }
-      } else {
-        focusedNoradIds.clear();
+      };
+      const pieces = 32;
+      let prev = [lx, ly, legLon];
+      for (let i = 1; i <= pieces; i++) {
+        const cur = project(i / pieces);
+        divide(prev, cur, (i - 1) / pieces, i / pieces, 0);
+        prev = cur;
       }
-
-      dispatchFocusChange();
-      fastLoop();
+      flush();
+    } else if (part.length > 1) {
+      parts.push(part);
     }
-    zoomBehavior = d3.zoom().scaleExtent([1, 8]).on('zoom', zoomed);
-    d3.select(canvas.node())
-      .call(zoomBehavior)
-      .on('click', onCanvasClick); // Клик на canvas, а не на zoom (d3.zoom не имеет события click)
-
-    try {
-      const res = await fetch(window.SatContactResolveUrl(WORLD_URL));
-      if (res.ok) topology = await res.json();
-    } catch (e) {
-      console.warn('map-render: не удалось загрузить карту', e);
-    }
-
-    if (topology) {
-      countriesGeo = topoToGeo(topology, 'countries') || topoToGeo(topology, 'land');
-    }
-
-    resizeObserver = new ResizeObserver(() => onResize());
-    resizeObserver.observe(container);
-
-    onResize();
-    slowLoop();
-    fastLoop();
-    fastLoopId = setInterval(fastLoop, FAST_LOOP_MS);
-    slowLoopId = setInterval(slowLoop, SLOW_LOOP_MS);
+    return { parts, leg: [lx, ly], origin: [ox, oy] };
   }
 
-  function onResize() {
-    if (!canvas || !ctx || !projection || !path) return;
-    const container = canvas.node().parentElement;
-    if (!container) return;
-    width = Math.max(container.clientWidth, 1);
-    height = Math.max(container.clientHeight, 1);
-
-    dpr = Math.min(window.devicePixelRatio || 1, 2);
-    projection
-      .scale(width / (2 * Math.PI))
-      .translate([width / 2, height / 2]);
-
-    canvas
-      .attr('width', width * dpr)
-      .attr('height', height * dpr)
-      .style('width', width + 'px')
-      .style('height', height + 'px');
-
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.scale(dpr, dpr);
-
-    path = d3.geoPath().projection(projection);
-
-    if (countriesGeo) {
-      cachedLandPath2D = new Path2D(path(countriesGeo));
+  function drawLine(ctx, v, dbg) {
+    const data = lineScreenParts(v);
+    if (!data) return;
+    ctx.save();
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    const trace = () => {
+      ctx.beginPath();
+      data.parts.forEach((part) => {
+        ctx.moveTo(part[0][0], part[0][1]);
+        for (let i = 1; i < part.length; i++) ctx.lineTo(part[i][0], part[i][1]);
+      });
+    };
+    trace();
+    ctx.strokeStyle = COLORS.lineHalo;
+    ctx.lineWidth = 5;
+    ctx.stroke();
+    trace();
+    ctx.strokeStyle = COLORS.line;
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+    ctx.restore();
+    if (dbg) {
+      dbg.line = {
+        noradId: lineState.noradId,
+        azimuth: lineState.azimuth,
+        origin: data.origin,
+        leg: data.leg,
+        parts: data.parts.length,
+        points: data.parts.reduce((n, p) => n + p.length, 0)
+      };
     }
+  }
 
-    MAJOR_CITIES.forEach((city) => {
-      city.baseXY = projection([city.lon, city.lat]);
+  function drawRings(ctx, v, ox, oy, dbg) {
+    ctx.save();
+    ctx.font = '11px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    RINGS_M.forEach((meters) => {
+      const r = Geo.ringRadiiPx(observerPos.lat, v.z, meters);
+      const visible = r.rx >= RING_MIN_PX && r.rx <= 8 * Math.max(width, height);
+      if (dbg) dbg.rings.push({ meters, rx: r.rx, ry: r.ry, drawn: visible });
+      if (!visible) return;
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.ellipse(ox, oy, r.rx, r.ry, 0, 0, 2 * Math.PI);
+      ctx.strokeStyle = COLORS.ringHalo;
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.setLineDash([6, 5]);
+      ctx.strokeStyle = COLORS.ring;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.setLineDash([]);
+      const label = meters >= 1000 ? (meters / 1000) + ' км' : meters + ' м';
+      const ty = oy - r.ry - 3;
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(0,0,0,0.7)';
+      ctx.strokeText(label, ox, ty);
+      ctx.fillStyle = '#fff';
+      ctx.fillText(label, ox, ty);
     });
-
-    if (zoomBehavior) {
-      zoomBehavior.extent([[0, 0], [width, height]]);
-    }
-
-    slowLoop();
-    fastLoop();
+    ctx.restore();
   }
 
-  /**
-   * Рендер кадра: Painter's algorithm (снизу вверх)
-   */
-  function renderFrame() {
-    if (!ctx || width <= 0 || height <= 0) return;
-
+  function drawOverlay(v, dbg) {
+    const ctx = overlayCtx;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
 
-    // Фон океана рисуем в экранных координатах (без transform),
-    // чтобы он всегда покрывал весь viewport при любом pan/zoom.
-    ctx.fillStyle = COLORS.dayOcean;
-    ctx.fillRect(0, 0, width, height);
-
     ctx.save();
-    ctx.translate(currentTransform.x, currentTransform.y);
-    ctx.scale(currentTransform.k, currentTransform.k);
-
-    const k = currentTransform.k;
-
-    if (cachedLandPath2D) {
-      ctx.fillStyle = COLORS.dayLand;
-      ctx.fill(cachedLandPath2D);
-
-      ctx.strokeStyle = COLORS.dayBorder;
-      ctx.lineWidth = 1 / k;
-      ctx.stroke(cachedLandPath2D);
-    }
-
-    if (cachedTerminatorShadowPath2D) {
-      ctx.fillStyle = COLORS.nightOverlay;
-      ctx.fill(cachedTerminatorShadowPath2D);
-
-      if (cachedLandPath2D) {
-        ctx.strokeStyle = COLORS.nightBorder;
-        ctx.lineWidth = 1 / k;
-        ctx.stroke(cachedLandPath2D);
-      }
-    }
-
-    if (cachedTerminatorLinePath2D) {
-      ctx.strokeStyle = COLORS.terminatorLine;
-      ctx.lineWidth = 1 / k;
-      ctx.stroke(cachedTerminatorLinePath2D);
-    }
-
-    MAJOR_CITIES.forEach((city) => {
-      if (!city.isNight || !city.baseXY) return;
-
-      const xy = city.baseXY;
-      const r = 2.5 / k;
-      const grad = ctx.createRadialGradient(xy[0], xy[1], 0, xy[0], xy[1], r);
-      grad.addColorStop(0, 'rgba(255, 222, 107, 1)');
-      grad.addColorStop(0.4, 'rgba(255, 222, 107, 0.6)');
-      grad.addColorStop(1, 'rgba(255, 222, 107, 0)');
-
-      ctx.fillStyle = grad;
-      ctx.globalAlpha = 0.85;
-      ctx.beginPath();
-      ctx.arc(xy[0], xy[1], r, 0, 2 * Math.PI);
-      ctx.fill();
-      ctx.globalAlpha = 1;
-    });
-
-    cachedOrbitGeos.forEach((item) => {
+    const s = applyCacheTransform(ctx, v);
+    ctx.lineJoin = 'round';
+    cache.orbits.forEach((item) => {
+      ctx.strokeStyle = COLORS.orbitHalo;
+      ctx.lineWidth = 3.5 / s;
+      ctx.stroke(item.path);
       ctx.strokeStyle = item.color.orbit;
-      ctx.lineWidth = 1.5 / k;
+      ctx.lineWidth = 1.75 / s;
       ctx.stroke(item.path);
     });
-
-    activeSatellites.forEach((sat) => {
-      if (sat.footprintPath2D) {
+    cache.footprints.forEach((fp) => {
+      if (v.z < FOOTPRINT_FILL_MAX_ZOOM) {
         ctx.fillStyle = COLORS.footprint;
-        ctx.fill(sat.footprintPath2D);
-        ctx.strokeStyle = sat.orbitColor?.orbit || COLORS.orbit;
-        ctx.lineWidth = 0.5 / k;
-        ctx.stroke(sat.footprintPath2D);
+        ctx.fill(fp.fill);
       }
+      ctx.strokeStyle = (fp.color && fp.color.orbit) || COLORS.orbit;
+      ctx.lineWidth = 1 / s;
+      ctx.stroke(fp.edge);
     });
+    ctx.restore();
 
-    const labelsToDraw = [];
-    activeSatellites.forEach((sat) => {
-      const xy = sat.baseXY;
-      if (xy) {
-        const iconSize = (sat.markerRadius === 6 ? 21 : 18) / k;
-        drawSatelliteIcon(
-          ctx,
-          xy[0],
-          xy[1],
-          iconSize,
-          sat.orbitColor?.marker || COLORS.marker,
-          '#fff'
-        );
-        if (sat.name && sat.footprintPath2D) {
-          const labelY = xy[1] + iconSize / 2 + 6;
-          labelsToDraw.push({ text: sat.label || sat.name, x: xy[0], y: labelY });
-        }
-      }
-    });
+    let ox = 0, oy = 0;
+    if (observerPos) {
+      ox = screenX(observerPos.lon, v);
+      oy = screenY(observerPos.lat, v);
+      if (dbg) dbg.observer = { x: ox, y: oy, lat: observerPos.lat, lon: observerPos.lon };
+      drawRings(ctx, v, ox, oy, dbg);
+    }
 
-    if (observerBaseXY) {
-      const xy = observerBaseXY;
+    drawLine(ctx, v, dbg);
+
+    if (observerPos) {
       ctx.fillStyle = COLORS.observer;
       ctx.strokeStyle = '#fff';
-      ctx.lineWidth = 1 / k;
+      ctx.lineWidth = 1.5;
       ctx.beginPath();
-      ctx.arc(xy[0], xy[1], 4 / k, 0, 2 * Math.PI);
+      ctx.arc(ox, oy, 5, 0, 2 * Math.PI);
       ctx.fill();
       ctx.stroke();
     }
 
-    ctx.restore();
-
-    if (labelsToDraw.length > 0) {
-      ctx.save();
-      ctx.font = '12px sans-serif';
+    // Значки и подписи: сначала спутники в фокусе; подпись не в фокусе пропускается, если легла бы
+    // на уже нарисованную
+    const order = activeSatellites.slice().sort((p, q) => (q.focused ? 1 : 0) - (p.focused ? 1 : 0));
+    const placed = [];
+    ctx.font = '12px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    for (let i = order.length - 1; i >= 0; i--) {
+      const sat = order[i];
+      if (!sat.pos) continue;
+      const x = screenX(sat.pos.lon, v), y = screenY(sat.pos.lat, v);
+      sat.sx = x; sat.sy = y;
+      if (x < -40 || y < -40 || x > width + 40 || y > height + 40) continue;
+      const size = sat.focused ? ICON_FOCUS_PX : ICON_PX;
+      drawSatelliteIcon(ctx, x, y, size, (sat.orbitColor && sat.orbitColor.marker) || COLORS.marker, '#fff');
+    }
+    for (let i = 0; i < order.length; i++) {
+      const sat = order[i];
+      if (!sat.pos) continue;
+      const x = sat.sx, y = sat.sy;
+      const info = dbg
+        ? { noradId: sat.noradId, x, y, lat: sat.pos.lat, lon: sat.pos.lon, focused: sat.focused, label: '', labelDrawn: false }
+        : null;
+      if (dbg) dbg.sats.push(info);
+      if (x < -40 || y < -40 || x > width + 40 || y > height + 40) continue;
+      const text = sat.focused ? sat.label : sat.name;
+      if (!text) continue;
+      if (info) info.label = text;
+      const size = sat.focused ? ICON_FOCUS_PX : ICON_PX;
+      const tw = ctx.measureText(text).width;
+      // подпись не уходит за край окна, пока значок виден
+      const tx = Math.max(tw / 2 + 4, Math.min(width - tw / 2 - 4, x));
+      const rect = { x0: tx - tw / 2 - 3, y0: y + size / 2 + 2, x1: tx + tw / 2 + 3, y1: y + size / 2 + 18 };
+      if (!sat.focused && placed.some((r) => rect.x0 < r.x1 && rect.x1 > r.x0 && rect.y0 < r.y1 && rect.y1 > r.y0)) {
+        continue;
+      }
+      placed.push(rect);
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(0,0,0,0.7)';
+      ctx.strokeText(text, tx, rect.y0 + 2);
       ctx.fillStyle = '#fff';
-      ctx.strokeStyle = 'rgba(0,0,0,0.6)';
-      ctx.lineWidth = 1.5;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'top';
-      labelsToDraw.forEach(({ text, x, y }) => {
-        const [sx, sy] = currentTransform.apply([x, y]);
-        ctx.strokeText(text, sx, sy);
-        ctx.fillText(text, sx, sy);
-      });
-      ctx.restore();
+      ctx.fillText(text, tx, rect.y0 + 2);
+      if (info) info.labelDrawn = true;
     }
   }
 
-  /**
-   * Медленный цикл (60 с): обновление терминатора
-   */
-  function slowLoop() {
-    if (!projection) return;
-
-    const sun = getSunPosition(new Date());
-    currentSunPos = sun;
-
-    const geoDist = d3.geoDistance || geoDistanceFallback;
-    const sunPt = [sun.lon, sun.lat];
-    const nightThreshold = Math.PI / 2;
-    MAJOR_CITIES.forEach((city) => {
-      const dist = geoDist([city.lon, city.lat], sunPt);
-      city.isNight = dist > nightThreshold;
-    });
-
-    let antiLon = sun.lon + 180;
-    if (antiLon > 180) antiLon -= 360;
-    const antiLat = -sun.lat;
-
-    terminatorShadowGeo = d3.geoCircle()
-      .center([antiLon, antiLat])
-      .radius(90)
-      .precision(2)();
-
-    terminatorLineGeo = d3.geoCircle()
-      .center([sun.lon, sun.lat])
-      .radius(90)
-      .precision(2)();
-
-    cachedTerminatorShadowPath2D = new Path2D(path(terminatorShadowGeo));
-    cachedTerminatorLinePath2D = new Path2D(path(terminatorLineGeo));
-
-    renderFrame();
+  /** Кадр: при надобности перестроить контуры, нарисовать оба холста */
+  function render(dbg) {
+    if (!map || !baseCtx || !overlayCtx || width <= 0 || height <= 0) return;
+    if (zoomAnimating) return; // на время плавной смены уровня холсты двигает CSS
+    const v = viewParams();
+    if (!cacheValid(v)) buildCache(v);
+    drawBase(v);
+    drawOverlay(v, dbg);
   }
 
-  /**
-   * Быстрый цикл (1 с): наблюдатель, спутники, орбиты, footprints
-   */
-  function fastLoop() {
-    if (!projection || !path) return;
+  /* ====== Плавная смена уровня ====== */
 
+  function setCanvasTransform(transform, animated) {
+    [baseCanvas, overlayCanvas].forEach((cv) => {
+      if (!cv) return;
+      cv.style.transition = animated ? 'transform ' + ZOOM_ANIM_MS + 'ms cubic-bezier(0,0,0.25,1)' : 'none';
+      cv.style.transform = transform;
+    });
+  }
+
+  function onZoomAnim(e) {
+    if (!map || !ZOOM_ANIMATION) return;
+    // Leaflet 250 мс плавно растягивает плитки к новому виду; холсты едут тем же преобразованием
+    const v = viewParams();
+    const s = map.getZoomScale(e.zoom, v.z);
+    const half = map.getSize().divideBy(2);
+    const target = map.project(e.center, e.zoom).subtract(half);
+    zoomAnimating = true;
+    setCanvasTransform('translate3d(' + (v.tlx * s - target.x) + 'px,' + (v.tly * s - target.y) + 'px,0) scale(' + s + ')', true);
+    if (zoomAnimTimer) clearTimeout(zoomAnimTimer);
+    zoomAnimTimer = setTimeout(endZoomAnim, ZOOM_ANIM_MS + 200); // страховка, если zoomend не придёт
+  }
+
+  function endZoomAnim() {
+    if (zoomAnimTimer) { clearTimeout(zoomAnimTimer); zoomAnimTimer = null; }
+    if (!zoomAnimating) return;
+    zoomAnimating = false;
+    setCanvasTransform('none', false);
+    render();
+  }
+
+  /* ====== События карты ====== */
+
+  function onMove() {
+    render();
+  }
+
+  function onMoveEnd() {
+    if (!map || zoomAnimating) return;
+    const v = viewParams();
+    if (cache && cache.z !== v.z) buildCache(v); // после жеста — контуры в точном масштабе
+    render();
+  }
+
+  function onZoomEnd() {
+    if (zoomAnimating) endZoomAnim();
+    else onMoveEnd();
+  }
+
+  function onMapClick(e) {
+    if (!map || !activeSatellites.length) return;
+    const v = viewParams();
+    const p = e.containerPoint;
+    let clickedSatId = null;
+    let best = HIT_PX;
+    for (const sat of activeSatellites) {
+      if (!sat.pos) continue;
+      const dist = Math.hypot(p.x - screenX(sat.pos.lon, v), p.y - screenY(sat.pos.lat, v));
+      if (dist < best) {
+        best = dist;
+        clickedSatId = sat.noradId;
+      }
+    }
+
+    if (clickedSatId) {
+      if (focusedNoradIds.has(clickedSatId)) focusedNoradIds.delete(clickedSatId);
+      else focusedNoradIds.add(clickedSatId);
+    } else {
+      if (!focusedNoradIds.size) return;
+      focusedNoradIds.clear();
+    }
+
+    dispatchFocusChange();
+    fastLoop();
+  }
+
+  function onResize() {
+    if (!map || !containerEl) return;
+    const w = Math.max(containerEl.clientWidth, 1);
+    const h = Math.max(containerEl.clientHeight, 1);
+    const nextDpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (w === width && h === height && nextDpr === dpr) return;
+    width = w; height = h; dpr = nextDpr;
+    [baseCanvas, overlayCanvas].forEach((cv) => {
+      cv.width = Math.round(width * dpr);
+      cv.height = Math.round(height * dpr);
+      cv.style.width = width + 'px';
+      cv.style.height = height + 'px';
+    });
+    map.invalidateSize({ animate: false, pan: false });
+    map.setMinZoom(minZoomForWidth(width));
+    cache = null;
+    render();
+  }
+
+  function markInteraction() {
+    userInteracted = true;
+  }
+
+  /* ====== Циклы ====== */
+
+  /** Медленный цикл (60 с): Солнце — ночная тень, терминатор, огни городов */
+  function slowLoop() {
+    if (!map) return;
+    sunPos = Geo.sunPosition(new Date());
+    const sunPt = [sunPos.lon, sunPos.lat];
+    nightCities = MAJOR_CITIES.filter((city) => d3.geoDistance([city.lon, city.lat], sunPt) > Math.PI / 2);
+    if (cache) buildTerminator(cache);
+    render();
+  }
+
+  /** Быстрый цикл (1 с): наблюдатель, спутники, зоны покрытия, линия к спутнику */
+  function fastLoop() {
+    if (!map) return;
+
+    const tle = window.SatContactTle;
     const noradIds = typeof window.getMapNoradIds === 'function' ? window.getMapNoradIds() : [];
     const observer = typeof window.getMapObserver === 'function' ? window.getMapObserver() : null;
     const noradIdsChanged = !noradIdsEqual(noradIds, lastNoradIds);
+    const hadObserver = !!observerPos;
 
-    observerPos = observer ? { lon: observer.longitude, lat: observer.latitude } : null;
-    observerBaseXY = observerPos ? projection([observerPos.lon, observerPos.lat]) : null;
+    observerPos = observer ? { lat: observer.latitude, lon: observer.longitude } : null;
 
     if (noradIdsChanged) {
       focusedNoradIds.clear();
       dispatchFocusChange();
       lastNoradIds = noradIds.slice();
-      cachedOrbitGeos = [];
+      orbitData = [];
+      if (cache) buildOrbits(cache);
 
-      if (window.SatContactTle && typeof window.SatContactTle.requestTrajectories === 'function' && noradIds.length > 0) {
+      if (tle && typeof tle.requestTrajectories === 'function' && noradIds.length > 0) {
         const requestedNoradIds = noradIds.slice();
-        window.SatContactTle.requestTrajectories(requestedNoradIds).then((trajectories) => {
-          if (!noradIdsEqual(lastNoradIds, requestedNoradIds)) return;
+        const gen = generation;
+        tle.requestTrajectories(requestedNoradIds).then((trajectories) => {
+          if (gen !== generation || !noradIdsEqual(lastNoradIds, requestedNoradIds)) return;
+          orbitData = [];
           (trajectories || []).forEach((segments, i) => {
             if (segments && segments.length > 0) {
-              const palette = ORBIT_PALETTE[i % ORBIT_PALETTE.length];
-              cachedOrbitGeos.push({
-                path: new Path2D(path({ type: 'MultiLineString', coordinates: segments })),
-                color: palette
-              });
+              orbitData.push({ segments, color: ORBIT_PALETTE[i % ORBIT_PALETTE.length] });
             }
           });
-          renderFrame();
+          if (cache) buildOrbits(cache);
+          render();
         });
       }
     }
 
     activeSatellites = [];
+    lineState = null;
 
-    if (!window.SatContactTle || !noradIds.length) {
-      renderFrame();
+    if (tle && noradIds.length) {
+      const now = new Date();
+      const tleMap = tle.getCache();
+      const noradIdToName = typeof window.getMapNoradIdToName === 'function' ? window.getMapNoradIdToName() : {};
+      noradIds.forEach((noradId, idx) => {
+        const tleData = tleMap ? tleMap.get(noradId) : null;
+        const pos = tleData ? tle.computeSubpoint(tleData, now) : null;
+        const focused = focusedNoradIds.has(noradId);
+        const name = noradIdToName[noradId] || `NORAD ${noradId}`;
+        // Подпись в фокусе: долгота по TLE на этот момент, название, возраст набора TLE
+        const lonText = pos ? tle.formatLongitude(pos.lon) : '';
+        const ageText = tle.formatTleAge(tle.getTleAgeDays(noradId));
+        activeSatellites.push({
+          noradId: noradId,
+          pos: pos,
+          focused: focused,
+          footprintDeg: focused && pos ? Geo.footprintRadiusDeg(pos.height) : 0,
+          name: name,
+          label: (lonText ? lonText + ' ' : '') + name + ' · ' + ageText,
+          orbitColor: ORBIT_PALETTE[idx % ORBIT_PALETTE.length],
+          sx: 0,
+          sy: 0
+        });
+      });
+
+      // Линия — при фокусе ровно на одном спутнике, когда известны координаты пользователя
+      if (focusedNoradIds.size === 1 && observer) {
+        const sat = activeSatellites.find((s) => s.focused);
+        const tleData = sat && tleMap ? tleMap.get(sat.noradId) : null;
+        const look = tleData && sat.pos ? tle.computeSatellite(tleData, observer, now) : null;
+        if (look && isFinite(look.azimuth)) {
+          lineState = {
+            noradId: sat.noradId,
+            azimuth: look.azimuth,
+            elevation: look.elevation,
+            obs: { lat: observer.latitude, lon: observer.longitude },
+            sub: { lat: sat.pos.lat, lon: sat.pos.lon }
+          };
+        }
+      }
+    }
+
+    if (cache) buildFootprints(cache);
+
+    // Координаты пришли уже после входа, а карту ещё не трогали — показать и спутник, и пользователя
+    if (!hadObserver && observerPos && !userInteracted && !noradIdsChanged) fitEntryView();
+
+    render();
+  }
+
+  /* ====== Вид: вход, «ко мне», «к спутнику» ====== */
+
+  function setView(lat, lon, zoom) {
+    map.setView([Geo.clampLat(lat), lon], zoom, { animate: false });
+  }
+
+  /** При входе в кадре и спутники набора, и пользователь */
+  function fitEntryView() {
+    if (!map) return;
+    const pts = [];
+    if (observerPos) pts.push([Geo.clampLat(observerPos.lat), observerPos.lon]);
+    activeSatellites.forEach((sat) => {
+      if (sat.pos) pts.push([Geo.clampLat(sat.pos.lat), sat.pos.lon]);
+    });
+    if (!pts.length) {
+      setView(20, 0, map.getMinZoom());
+      return;
+    }
+    if (pts.length === 1) {
+      setView(pts[0][0], pts[0][1], Math.max(map.getMinZoom(), 3));
+      return;
+    }
+    map.fitBounds(L.latLngBounds(pts), {
+      paddingTopLeft: [44, 56],
+      paddingBottomRight: [64, 96],
+      maxZoom: ENTRY_MAX_ZOOM,
+      animate: false
+    });
+  }
+
+  function goToObserver() {
+    if (!map || !observerPos) return false;
+    markInteraction();
+    setView(observerPos.lat, observerPos.lon,
+      Geo.landmarkZoom(observerPos.lat, width, height, Math.ceil(map.getMinZoom()), MAX_ZOOM));
+    return true;
+  }
+
+  function goToSatellite(noradId) {
+    if (!map) return false;
+    const id = noradId != null ? String(noradId) : null;
+    const sat = activeSatellites.find((s) => s.noradId === id && s.pos) ||
+      activeSatellites.find((s) => s.focused && s.pos) ||
+      activeSatellites.find((s) => s.pos);
+    if (!sat) return false;
+    markInteraction();
+    setView(sat.pos.lat, sat.pos.lon, Math.min(map.getZoom(), SAT_VIEW_MAX_ZOOM));
+    return true;
+  }
+
+  function zoomBy(delta) {
+    if (!map) return;
+    markInteraction();
+    const z = map.getZoom();
+    map.setZoom(delta > 0 ? Math.floor(z) + 1 : Math.ceil(z) - 1);
+  }
+
+  function setSource(id) {
+    const ts = tileSources();
+    if (!ts || !ts.setSelectedId(id)) return false;
+    applySource(id);
+    return true;
+  }
+
+  /* ====== Инициализация и снятие ====== */
+
+  function makeCanvas(className) {
+    const cv = document.createElement('canvas');
+    cv.className = className;
+    cv.width = Math.round(width * dpr);
+    cv.height = Math.round(height * dpr);
+    cv.style.width = width + 'px';
+    cv.style.height = height + 'px';
+    return cv;
+  }
+
+  /**
+   * Инициализация карты в контейнере
+   */
+  async function initMapRender(container) {
+    if (!container || !window.L || !window.d3 || !Geo) return;
+    if (map) destroyMapRender();
+    const gen = ++generation;
+
+    containerEl = container;
+    width = Math.max(container.clientWidth, 1);
+    height = Math.max(container.clientHeight, 1);
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    userInteracted = false;
+
+    const minZoom = minZoomForWidth(width);
+    map = L.map(container, {
+      zoomControl: false,
+      attributionControl: false,
+      zoomAnimation: ZOOM_ANIMATION,
+      fadeAnimation: true,
+      markerZoomAnimation: false,
+      inertia: true,
+      worldCopyJump: false,
+      maxBounds: worldBounds(),
+      maxBoundsViscosity: 1,
+      minZoom: minZoom,
+      maxZoom: MAX_ZOOM,
+      zoomSnap: 1,
+      zoomDelta: 1,
+      bounceAtZoomLimits: false,
+      keyboard: false
+    });
+
+    baseCanvas = makeCanvas('map-view__layer map-view__layer--base');
+    overlayCanvas = makeCanvas('map-view__layer map-view__layer--overlay');
+    container.insertBefore(baseCanvas, container.firstChild);
+    container.appendChild(overlayCanvas);
+    baseCtx = baseCanvas.getContext('2d');
+    overlayCtx = overlayCanvas.getContext('2d');
+    if (!baseCtx || !overlayCtx) {
+      destroyMapRender();
       return;
     }
 
-    const noradIdToName = typeof window.getMapNoradIdToName === 'function' ? window.getMapNoradIdToName() : {};
-    noradIds.forEach((noradId, idx) => {
-      const orbitColor = ORBIT_PALETTE[idx % ORBIT_PALETTE.length];
-      const pos = typeof window.getSatellitePosition === 'function'
-        ? window.getSatellitePosition(noradId)
-        : null;
-      const showFootprint = focusedNoradIds.has(noradId);
-      const name = noradIdToName[noradId] || `NORAD ${noradId}`;
-      // Подпись: долгота по TLE на этот момент, название, возраст набора TLE
-      const lonText = pos ? window.SatContactTle.formatLongitude(pos.lon) : '';
-      const ageText = window.SatContactTle.formatTleAge(window.SatContactTle.getTleAgeDays(noradId));
-      const label = (lonText ? lonText + ' ' : '') + name + ' · ' + ageText;
-
-      let footprintPath2D = null;
-      if (showFootprint && pos) {
-        const tleMap = window.SatContactTle.getCache();
-        const tleData = tleMap && tleMap.get(noradId);
-        let heightKm = 0;
-        if (tleData) {
-          const r = window.SatContactTle.computeSatellite(
-            tleData,
-            observer || { latitude: 0, longitude: 0, altitude: 0 },
-            new Date()
-          );
-          if (r && r.height != null) heightKm = r.height;
-        }
-        const radiusDeg = footprintRadiusDeg(heightKm);
-        if (radiusDeg > 0) {
-          const footprintGeo = d3.geoCircle()
-            .center([pos.lon, pos.lat])
-            .radius(radiusDeg)();
-          footprintPath2D = new Path2D(path(footprintGeo));
-        }
-      }
-
-      activeSatellites.push({
-        noradId: noradId,
-        pos: pos,
-        baseXY: pos ? projection([pos.lon, pos.lat]) : null,
-        footprintPath2D: footprintPath2D,
-        markerRadius: showFootprint ? 6 : 5,
-        name: name,
-        label: label,
-        orbitColor: orbitColor
-      });
+    map.setView([20, 0], minZoom, { animate: false });
+    map.on('move', onMove);
+    map.on('moveend', onMoveEnd);
+    map.on('zoomend', onZoomEnd);
+    map.on('zoomanim', onZoomAnim);
+    map.on('click', onMapClick);
+    ['pointerdown', 'touchstart', 'wheel'].forEach((type) => {
+      container.addEventListener(type, markInteraction, { passive: true });
     });
 
-    renderFrame();
+    const ts = tileSources();
+    applySource(ts ? ts.getSelectedId() : null);
+    if (ts) {
+      // Список источников меняется без выпуска версии: перечитать и, если надо, сменить слой
+      ts.load().then(() => {
+        if (gen !== generation || !map) return;
+        const selected = ts.get(ts.getSelectedId());
+        // слой пересоздаётся, только если запись источника и правда другая
+        if (JSON.stringify(selected) !== JSON.stringify(currentSource)) applySource(selected ? selected.id : null);
+        else currentSource = selected;
+        window.dispatchEvent(new CustomEvent('satcontact:map-sources'));
+      });
+    }
+
+    resizeObserver = new ResizeObserver(() => onResize());
+    resizeObserver.observe(container);
+
+    slowLoop();
+    fastLoop();
+    // Вход с карточки одного спутника: он сразу в фокусе — видны линия к нему и его частоты
+    if (lastNoradIds.length === 1) {
+      focusedNoradIds.add(lastNoradIds[0]);
+      dispatchFocusChange();
+      fastLoop();
+    }
+    fitEntryView();
+    fastLoopId = setInterval(fastLoop, FAST_LOOP_MS);
+    slowLoopId = setInterval(slowLoop, SLOW_LOOP_MS);
+
+    await loadLand();
+    if (gen !== generation || !map) return;
+    cache = null;
+    render();
   }
 
   function destroyMapRender() {
+    generation += 1;
     if (fastLoopId) {
       clearInterval(fastLoopId);
       fastLoopId = null;
@@ -661,41 +1387,102 @@
       clearInterval(slowLoopId);
       slowLoopId = null;
     }
-    if (resizeObserver && canvas && canvas.node()) {
-      resizeObserver.unobserve(canvas.node().parentElement);
+    if (zoomAnimTimer) {
+      clearTimeout(zoomAnimTimer);
+      zoomAnimTimer = null;
     }
-    resizeObserver = null;
-    if (canvas) {
-      canvas.remove();
-      canvas = null;
+    zoomAnimating = false;
+    if (resizeObserver) {
+      resizeObserver.disconnect();
+      resizeObserver = null;
     }
-    ctx = null;
-    projection = null;
-    path = null;
-    topology = null;
-    countriesGeo = null;
+    if (containerEl) {
+      ['pointerdown', 'touchstart', 'wheel'].forEach((type) => {
+        containerEl.removeEventListener(type, markInteraction);
+      });
+    }
+    if (tileLayer) {
+      tileLayer.off('tileunload', onTileUnload);
+      if (map) map.removeLayer(tileLayer);
+      tileLayer = null;
+    }
+    if (map) {
+      map.remove();
+      map = null;
+    }
+    [baseCanvas, overlayCanvas].forEach((cv) => {
+      if (cv && cv.parentNode) cv.parentNode.removeChild(cv);
+    });
+    baseCanvas = null; baseCtx = null;
+    overlayCanvas = null; overlayCtx = null;
+    containerEl = null;
+    currentSource = null;
+    tileStats = null;
     lastNoradIds = [];
-    currentSunPos = null;
-    terminatorShadowGeo = null;
-    terminatorLineGeo = null;
     activeSatellites = [];
-    cachedOrbitGeos = [];
+    orbitData = [];
     observerPos = null;
-    observerBaseXY = null;
+    lineState = null;
+    sunPos = null;
+    nightCities = [];
+    cache = null;
     focusedNoradIds.clear();
-    currentTransform = d3.zoomIdentity;
-    zoomBehavior = null;
-    cachedLandPath2D = null;
-    cachedTerminatorShadowPath2D = null;
-    cachedTerminatorLinePath2D = null;
+    const store = window.SatContactTileStore;
+    if (store && typeof store.flush === 'function') {
+      try { store.flush().then(null, function () {}); } catch (e) { /* кеша нет */ }
+    }
+    const notice = document.getElementById('mapNotice');
+    if (notice) { notice.textContent = ''; notice.hidden = true; }
+    const attr = document.getElementById('mapAttribution');
+    if (attr) { attr.textContent = ''; attr.hidden = true; }
+  }
+
+  /** Снимок состояния для прибора проверки: что и где нарисовано в текущем кадре */
+  function debugState() {
+    if (!map) return null;
+    const dbg = { observer: null, sats: [], rings: [], line: null };
+    render(dbg);
+    const v = viewParams();
+    const notice = document.getElementById('mapNotice');
+    return {
+      map: map,
+      zoom: v.z,
+      topLeft: [v.tlx, v.tly],
+      size: [width, height],
+      dpr: dpr,
+      source: currentSource ? currentSource.id : null,
+      scheme: isScheme(),
+      hasLand: !!(cache && cache.land),
+      hasShadow: !!(cache && cache.shadow),
+      hasTerminator: !!(cache && cache.terminator),
+      nightCities: isScheme() ? nightCities.length : 0,
+      orbits: cache ? cache.orbits.length : 0,
+      footprints: cache ? Array.from(cache.footprints.keys()) : [],
+      observer: dbg.observer,
+      sats: dbg.sats,
+      rings: dbg.rings,
+      line: dbg.line,
+      tiles: tileStats ? JSON.parse(JSON.stringify(tileStats)) : null,
+      notice: notice && !notice.hidden ? notice.textContent : '',
+      zoomAnimating: zoomAnimating,
+      userInteracted: userInteracted,
+      baseCanvas: baseCanvas,
+      overlayCanvas: overlayCanvas
+    };
   }
 
   window.SatContactMapRender = {
-    init: initD3Map,
+    init: initMapRender,
     update: fastLoop,
     destroy: destroyMapRender,
     getFocusedNoradIds: function () {
       return Array.from(focusedNoradIds);
-    }
+    },
+    setSource: setSource,
+    getSourceId: function () { return currentSource ? currentSource.id : null; },
+    goToObserver: goToObserver,
+    goToSatellite: goToSatellite,
+    zoomBy: zoomBy,
+    debugState: debugState
   };
 })();
