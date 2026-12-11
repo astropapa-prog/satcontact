@@ -619,7 +619,10 @@
     return Promise.all([base, labels]).then((got) => {
       const pieces = got[0], lab = got[1];
       const ctx = el.getContext('2d');
-      const good = pieces.filter((p) => p.ok);
+      const bad = pieces.find((p) => !p.ok);
+      // Не пришла хотя бы одна из плиток снимка — плитка карты не показывается вовсе (сквозь неё видна
+      // рисованная карта), как и у обычных источников: половина плитки с пустой полосой хуже, чем ничего
+      const good = bad ? [] : pieces;
       const size = Geo.TILE_SIZE;
       const paint = (list) => {
         strips.forEach((s) => {
@@ -635,13 +638,12 @@
       }
       pieces.concat(lab).forEach((p) => { if (p && p.ok && typeof p.img.close === 'function') p.img.close(); });
       if (pieces.some((p) => !p.ok && p.reason === 'aborted')) return { ok: false, reason: 'aborted' };
-      if (!ctx || !good.length) return { ok: false, reason: (pieces[0] && pieces[0].reason) || 'network' };
-      const bad = pieces.find((p) => !p.ok);
+      if (!ctx || !good.length) return { ok: false, reason: (bad && bad.reason) || 'network' };
       const anc = good.find((p) => p.from === 'ancestor');
       return {
         ok: true,
         from: anc ? 'ancestor' : (good.some((p) => p.from === 'net') ? 'net' : 'cache'),
-        sourceReason: bad ? bad.reason : (anc ? anc.sourceReason : null)
+        sourceReason: anc ? anc.sourceReason : null
       };
     });
   }
