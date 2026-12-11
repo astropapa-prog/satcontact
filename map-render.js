@@ -21,6 +21,11 @@
   const ZOOM_ANIM_MS = 250;          // длительность перехода Leaflet (leaflet.css)
   const ENTRY_MAX_ZOOM = 6;          // при входе «спутник и я в кадре» — не глубже
   const SAT_VIEW_MAX_ZOOM = 4;       // кнопка «к спутнику» — не глубже
+  const SAT_VIEW_MIN_ZOOM = 3;       // и не мельче: у края карты мира значок не прижат к краю окна
+  const MIN_ZOOM_FLOOR = -3;         // ниже нулевого уровня — для низкого окна (телефон боком)
+  const WORLD_MARGIN_PX = 16;        // поля вокруг мира на самом мелком уровне
+  const VIEW_HOLD_MS = 600;          // сколько помнить вид, заданный кнопкой: его может сбить начатая раньше смена уровня
+  const CLICK_CLEAR_MS = 280;        // клик мимо значка снимает фокус не сразу: вдруг это двойной щелчок
   const LINE_LEG_M = 5000;           // первый отрезок линии — строго по азимуту
   const RINGS_M = [300, 1000];       // кольца вокруг пользователя: ориентир не ближе 300 м
   const RING_MIN_PX = 40;            // кольцо мельче не рисуется
@@ -158,6 +163,8 @@
   let slowLoopId = null;
   let zoomAnimTimer = null;
   let zoomAnimating = false;
+  let wantedView = null;             // вид, заданный кнопкой: { lat, lon, zoom, until }
+  let clearFocusTimer = null;
   let width = 0, height = 0, dpr = 1;
 
   let tileLayer = null;
@@ -200,8 +207,18 @@
     return !currentSource || currentSource.kind === 'drawn';
   }
 
-  function minZoomForWidth(w) {
-    return Math.max(0, Math.log(Math.max(w, 1) / Geo.TILE_SIZE) / Math.LN2);
+  // Наименьший уровень: весь мир помещается в окно и по ширине, и по высоте — тогда при входе в кадре
+  // и спутник, и пользователь, где бы они ни были (низкое окно — телефон боком — уровень ниже нулевого)
+  // С полями WORLD_MARGIN_PX: значок спутника у самого края мира (180-й меридиан) виден целиком.
+  function minZoomForSize(w, h) {
+    const side = Math.max(Math.min(w, h) - 2 * WORLD_MARGIN_PX, 32);
+    return Math.max(MIN_ZOOM_FLOOR, Math.log(side / Geo.TILE_SIZE) / Math.LN2);
+  }
+
+  // Наименьший уровень бывает дробным, а Leaflet округляет заданный уровень до целого и только потом
+  // сравнивает с наименьшим: чтобы получить именно наименьший, просить надо целый уровень ниже него
+  function minZoomArg() {
+    return Math.floor(map.getMinZoom());
   }
 
   /** Вид карты сейчас: уровень и «мировые пиксели» левого верхнего угла окна */
@@ -610,8 +627,9 @@
     const src = (ts && (ts.get(id) || ts.get(ts.getSelectedId()))) || null;
     currentSource = src;
     if (tileLayer) {
-      tileLayer.off('tileunload', onTileUnload);
+      // слой снимается при живом обработчике: каждая его плитка отменяет свой запрос к поставщику
       map.removeLayer(tileLayer);
+      tileLayer.off('tileunload', onTileUnload);
       tileLayer = null;
     }
     resetTileStats();
@@ -619,7 +637,7 @@
       defineTileLayer();
       tileLayer = new SatTileLayer(src.id, {
         tileSize: Geo.TILE_SIZE,
-        minZoom: 0,
+        minZoom: MIN_ZOOM_FLOOR - 1,
         maxZoom: MAX_ZOOM,
         minNativeZoom: src.minZoom,
         maxNativeZoom: Math.min(src.maxZoom, MAX_ZOOM),
@@ -655,6 +673,13 @@
     }
     if (el.textContent !== text) el.textContent = text;
     el.hidden = !text;
+  }
+
+  function onOnline() {
+    if (!map) return;
+    if (tileStats) tileStats.lastNetFail = 0;
+    updateNotice();
+    if (tileLayer) tileLayer.redraw(); // плитки, не пришедшие без сети, запрашиваются заново
   }
 
   function worldBounds() {
@@ -884,12 +909,16 @@
     ctx.textBaseline = 'bottom';
     RINGS_M.forEach((meters) => {
       const r = Geo.ringRadiiPx(observerPos.lat, v.z, meters);
-      const visible = r.rx >= RING_MIN_PX && r.rx <= 8 * Math.max(width, height);
-      if (dbg) dbg.rings.push({ meters, rx: r.rx, ry: r.ry, drawn: visible });
-      if (!visible) return;
-      ctx.setLineDash([]);
+      const runs = r.rx >= RING_MIN_PX ? ringRuns(ox, oy, r.rx, r.ry) : [];
+      if (dbg) dbg.rings.push({ meters, rx: r.rx, ry: r.ry, drawn: runs.length > 0 });
+      if (!runs.length) return;
       ctx.beginPath();
-      ctx.ellipse(ox, oy, r.rx, r.ry, 0, 0, 2 * Math.PI);
+      runs.forEach((run) => {
+        ctx.moveTo(run.pts[0], run.pts[1]);
+        for (let i = 2; i < run.pts.length; i += 2) ctx.lineTo(run.pts[i], run.pts[i + 1]);
+        if (run.closed) ctx.closePath();
+      });
+      ctx.setLineDash([]);
       ctx.strokeStyle = COLORS.ringHalo;
       ctx.lineWidth = 3;
       ctx.stroke();
@@ -898,15 +927,64 @@
       ctx.lineWidth = 1.5;
       ctx.stroke();
       ctx.setLineDash([]);
+      // Подпись — над верхней точкой кольца; если она за окном — у середины самой длинной видимой дуги
       const label = meters >= 1000 ? (meters / 1000) + ' км' : meters + ' м';
-      const ty = oy - r.ry - 3;
+      let tx = ox, ty = oy - r.ry - 3;
+      if (tx < 16 || tx > width - 16 || ty < 14 || ty > height) {
+        let longest = runs[0];
+        runs.forEach((run) => { if (run.pts.length > longest.pts.length) longest = run; });
+        const mid = (longest.pts.length >> 2) << 1;
+        tx = Math.max(20, Math.min(width - 20, longest.pts[mid]));
+        ty = Math.max(16, Math.min(height - 4, longest.pts[mid + 1] - 4));
+      }
       ctx.lineWidth = 3;
       ctx.strokeStyle = 'rgba(0,0,0,0.7)';
-      ctx.strokeText(label, ox, ty);
+      ctx.strokeText(label, tx, ty);
       ctx.fillStyle = '#fff';
-      ctx.fillText(label, ox, ty);
+      ctx.fillText(label, tx, ty);
     });
     ctx.restore();
+  }
+
+  /**
+   * Видимые дуги кольца (эллипс вокруг точки ox, oy) ломаными: [{ pts: [x, y, …], closed }].
+   * На глубоком уровне кольцо 1 км в разы больше окна — рисуется только то, что в окне или рядом,
+   * и считается в двойной точности, а не холстом.
+   */
+  function ringRuns(ox, oy, rx, ry) {
+    const pad = 24;
+    const n = Math.max(180, Math.min(8192, Math.ceil(2 * Math.PI * Math.max(rx, ry) / 8)));
+    const step = 2 * Math.PI / n;
+    // от верхней точки по часовой стрелке
+    const px = (i) => ox + rx * Math.sin(i * step);
+    const py = (i) => oy - ry * Math.cos(i * step);
+    const inside = (i) => {
+      const x = px(i), y = py(i);
+      return x >= -pad && x <= width + pad && y >= -pad && y <= height + pad;
+    };
+    let start = -1;
+    for (let i = 0; i < n; i++) {
+      if (!inside(i)) { start = i; break; }
+    }
+    if (start < 0) {
+      const pts = [];
+      for (let i = 0; i < n; i++) pts.push(px(i), py(i));
+      return [{ pts, closed: true }];
+    }
+    const runs = [];
+    let pts = null;
+    for (let k = 1; k <= n; k++) {
+      const i = (start + k) % n;
+      if (inside(i)) {
+        if (!pts) pts = [px(i - 1), py(i - 1)]; // дуга начинается за краем окна
+        pts.push(px(i), py(i));
+      } else if (pts) {
+        pts.push(px(i), py(i));
+        runs.push({ pts, closed: false });
+        pts = null;
+      }
+    }
+    return runs;
   }
 
   function drawOverlay(v, dbg) {
@@ -1041,6 +1119,12 @@
     zoomAnimating = false;
     setCanvasTransform('none', false);
     render();
+    // Кнопку «ко мне» или «к спутнику» нажали во время смены уровня: теперь её вид можно поставить
+    if (wantedView && map) {
+      const w = wantedView;
+      wantedView = null;
+      if (Date.now() <= w.until) map.setView([w.lat, w.lon], w.zoom, { animate: false });
+    }
   }
 
   /* ====== События карты ====== */
@@ -1076,16 +1160,36 @@
       }
     }
 
+    if (clearFocusTimer) {
+      clearTimeout(clearFocusTimer);
+      clearFocusTimer = null;
+    }
     if (clickedSatId) {
       if (focusedNoradIds.has(clickedSatId)) focusedNoradIds.delete(clickedSatId);
       else focusedNoradIds.add(clickedSatId);
     } else {
       if (!focusedNoradIds.size) return;
-      focusedNoradIds.clear();
+      // Первый щелчок двойного (приближение) фокус не снимает: линия и частоты остаются
+      const gen = generation;
+      clearFocusTimer = setTimeout(() => {
+        clearFocusTimer = null;
+        if (gen !== generation || !map || !focusedNoradIds.size) return;
+        focusedNoradIds.clear();
+        dispatchFocusChange();
+        fastLoop();
+      }, CLICK_CLEAR_MS);
+      return;
     }
 
     dispatchFocusChange();
     fastLoop();
+  }
+
+  function onMapDblClick() {
+    if (clearFocusTimer) {
+      clearTimeout(clearFocusTimer);
+      clearFocusTimer = null;
+    }
   }
 
   function onResize() {
@@ -1102,13 +1206,14 @@
       cv.style.height = height + 'px';
     });
     map.invalidateSize({ animate: false, pan: false });
-    map.setMinZoom(minZoomForWidth(width));
+    map.setMinZoom(minZoomForSize(width, height));
     cache = null;
     render();
   }
 
   function markInteraction() {
     userInteracted = true;
+    wantedView = null; // пользователь сам двигает карту: вид, заданный кнопкой, больше не держим
   }
 
   /* ====== Циклы ====== */
@@ -1214,8 +1319,13 @@
 
   /* ====== Вид: вход, «ко мне», «к спутнику» ====== */
 
+  /**
+   * Поставить вид сразу. Если идёт плавная смена уровня, Leaflet по её концу вернул бы карту к цели
+   * перехода — поэтому вид запоминается и ставится (или ставится повторно) в конце перехода.
+   */
   function setView(lat, lon, zoom) {
-    map.setView([Geo.clampLat(lat), lon], zoom, { animate: false });
+    wantedView = { lat: Geo.clampLat(lat), lon: lon, zoom: zoom, until: Date.now() + VIEW_HOLD_MS };
+    if (!zoomAnimating) map.setView([wantedView.lat, wantedView.lon], zoom, { animate: false });
   }
 
   /** При входе в кадре и спутники набора, и пользователь */
@@ -1227,19 +1337,25 @@
       if (sat.pos) pts.push([Geo.clampLat(sat.pos.lat), sat.pos.lon]);
     });
     if (!pts.length) {
-      setView(20, 0, map.getMinZoom());
+      setView(20, 0, minZoomArg());
       return;
     }
     if (pts.length === 1) {
       setView(pts[0][0], pts[0][1], Math.max(map.getMinZoom(), 3));
       return;
     }
-    map.fitBounds(L.latLngBounds(pts), {
-      paddingTopLeft: [44, 56],
-      paddingBottomRight: [64, 96],
-      maxZoom: ENTRY_MAX_ZOOM,
-      animate: false
-    });
+    // Поля — под кнопки справа, сведения сверху и подпись со шкалой частот снизу; в низком окне они
+    // сжимаются, иначе на точки не осталось бы места
+    wantedView = null;
+    const bounds = L.latLngBounds(pts);
+    const padTL = L.point(Math.min(44, Math.round(width * 0.1)), Math.min(56, Math.round(height * 0.18)));
+    const padBR = L.point(Math.min(64, Math.round(width * 0.15)), Math.min(96, Math.round(height * 0.22)));
+    // То же, что map.fitBounds, но точки, не помещающиеся ни на одном целом уровне, получают
+    // наименьший (дробный) уровень — на нём виден весь мир
+    const zoom = Math.min(map.getBoundsZoom(bounds, false, padTL.add(padBR)), ENTRY_MAX_ZOOM);
+    const mid = map.project(bounds.getSouthWest(), zoom).add(map.project(bounds.getNorthEast(), zoom)).divideBy(2);
+    const center = map.unproject(mid.add(padBR.subtract(padTL).divideBy(2)), zoom);
+    map.setView(center, zoom <= map.getMinZoom() ? minZoomArg() : zoom, { animate: false });
   }
 
   function goToObserver() {
@@ -1258,7 +1374,9 @@
       activeSatellites.find((s) => s.pos);
     if (!sat) return false;
     markInteraction();
-    setView(sat.pos.lat, sat.pos.lon, Math.min(map.getZoom(), SAT_VIEW_MAX_ZOOM));
+    // У края карты мира (180-й меридиан, полюс) карта упирается в край: точка остаётся в кадре, но не в центре
+    setView(sat.pos.lat, sat.pos.lon,
+      Math.max(SAT_VIEW_MIN_ZOOM, Math.min(Math.round(map.getZoom()), SAT_VIEW_MAX_ZOOM)));
     return true;
   }
 
@@ -1302,7 +1420,7 @@
     dpr = Math.min(window.devicePixelRatio || 1, 2);
     userInteracted = false;
 
-    const minZoom = minZoomForWidth(width);
+    const minZoom = minZoomForSize(width, height);
     map = L.map(container, {
       zoomControl: false,
       attributionControl: false,
@@ -1332,12 +1450,15 @@
       return;
     }
 
-    map.setView([20, 0], minZoom, { animate: false });
+    map.setView([20, 0], minZoomArg(), { animate: false });
     map.on('move', onMove);
     map.on('moveend', onMoveEnd);
     map.on('zoomend', onZoomEnd);
     map.on('zoomanim', onZoomAnim);
     map.on('click', onMapClick);
+    map.on('dblclick', onMapDblClick);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', updateNotice);
     ['pointerdown', 'touchstart', 'wheel'].forEach((type) => {
       container.addEventListener(type, markInteraction, { passive: true });
     });
@@ -1401,12 +1522,24 @@
         containerEl.removeEventListener(type, markInteraction);
       });
     }
+    if (clearFocusTimer) {
+      clearTimeout(clearFocusTimer);
+      clearFocusTimer = null;
+    }
+    wantedView = null;
+    window.removeEventListener('online', onOnline);
+    window.removeEventListener('offline', updateNotice);
     if (tileLayer) {
-      tileLayer.off('tileunload', onTileUnload);
       if (map) map.removeLayer(tileLayer);
+      tileLayer.off('tileunload', onTileUnload);
       tileLayer = null;
     }
     if (map) {
+      // Плавная смена уровня ещё идёт: Leaflet 1.9.4 завершил бы её по таймеру уже на снятой карте
+      // и упал («_leaflet_pos» у undefined) — завершаем её сейчас, пока карта цела
+      if (map._animatingZoom && typeof map._onZoomTransitionEnd === 'function') {
+        try { map._onZoomTransitionEnd(); } catch (e) { /* карта всё равно снимается */ }
+      }
       map.remove();
       map = null;
     }

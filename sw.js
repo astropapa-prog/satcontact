@@ -82,7 +82,9 @@ async function networkFirst(request, cacheName) {
     }
     return response;
   } catch (e) {
-    const cached = await caches.match(request);
+    // Сначала своя копия из постоянного кеша (она свежее), и только потом — копия времён установки
+    const cache = await caches.open(cacheName);
+    const cached = (await cache.match(request)) || (await caches.match(request));
     return cached || new Response('Offline', { status: 503 });
   }
 }

@@ -750,6 +750,34 @@ body {
   display: none !important;
 }
 
+/* Низкое окно (телефон боком): кнопки карты — в ряд, настройки — под ними */
+@media (max-height: 520px) {
+  .map-view__tools {
+    top: 6px;
+    right: 6px;
+    flex-direction: row;
+    gap: 6px;
+  }
+
+  .map-tool {
+    width: 38px;
+    height: 38px;
+  }
+
+  .map-view__info {
+    top: 6px;
+    left: 6px;
+    max-width: calc(100% - 240px);
+  }
+
+  .map-settings {
+    top: 50px;
+    right: 6px;
+    width: min(300px, calc(100% - 12px));
+    max-height: calc(100% - 56px);
+  }
+}
+
 #mapCacheRows {
   display: flex;
   flex-direction: column;
