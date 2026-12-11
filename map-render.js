@@ -1169,6 +1169,16 @@
       else focusedNoradIds.add(clickedSatId);
     } else {
       if (!focusedNoradIds.size) return;
+      // Значки всех спутников в фокусе за экраном (глубокое приближение у пользователя): касание карты
+      // фокус не снимает — иначе линия к спутнику пропадала бы от случайного касания (решение владельца
+      // 11.12.2026). Снять фокус — кнопкой «к спутнику» и касанием мимо значка.
+      const pad = ICON_FOCUS_PX / 2;
+      const iconInView = activeSatellites.some((sat) => {
+        if (!sat.focused || !sat.pos) return false;
+        const x = screenX(sat.pos.lon, v), y = screenY(sat.pos.lat, v);
+        return x >= -pad && y >= -pad && x <= width + pad && y <= height + pad;
+      });
+      if (!iconInView) return;
       // Первый щелчок двойного (приближение) фокус не снимает: линия и частоты остаются
       const gen = generation;
       clearFocusTimer = setTimeout(() => {
