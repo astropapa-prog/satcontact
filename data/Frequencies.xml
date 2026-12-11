@@ -443,6 +443,15 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
+    <Name>29° UFO F2 (294.500) [22787] тупой</Name>
+    <GroupName>SATCOM</GroupName>
+    <Frequency>245150000</Frequency>
+    <DetectorType>NFM</DetectorType>
+    <Shift>0</Shift>
+    <FilterBandwidth>32000</FilterBandwidth>
+  </MemoryEntry>
+  <MemoryEntry>
+    <IsFavourite>false</IsFavourite>
     <Name>29° UFO F2 (294.500) [22787]</Name>
     <GroupName>SATCOM потухшие</GroupName>
     <Frequency>245150000</Frequency>
@@ -1208,12 +1217,12 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>52° Skynet 5D (296.630) [39034]</Name>
+    <Name>29° UFO F2 () [22787]</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>250150000</Frequency>
     <DetectorType>NFM</DetectorType>
     <Shift>0</Shift>
-    <FilterBandwidth>8000</FilterBandwidth>
+    <FilterBandwidth>32000</FilterBandwidth>
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
@@ -1532,21 +1541,21 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>125° FltSatCom F8 (294.850) [20253]</Name>
-    <GroupName>SATCOM</GroupName>
-    <Frequency>253850000</Frequency>
-    <DetectorType>NFM</DetectorType>
-    <Shift>0</Shift>
-    <FilterBandwidth>28000</FilterBandwidth>
-  </MemoryEntry>
-  <MemoryEntry>
-    <IsFavourite>false</IsFavourite>
     <Name>-22° UFO F10 (294.850) [25967] средняя</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>253850000</Frequency>
     <DetectorType>NFM</DetectorType>
     <Shift>0</Shift>
     <FilterBandwidth>32000</FilterBandwidth>
+  </MemoryEntry>
+  <MemoryEntry>
+    <IsFavourite>false</IsFavourite>
+    <Name>125° FltSatCom F8 (294.850) [20253]</Name>
+    <GroupName>SATCOM</GroupName>
+    <Frequency>253850000</Frequency>
+    <DetectorType>NFM</DetectorType>
+    <Shift>0</Shift>
+    <FilterBandwidth>28000</FilterBandwidth>
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
@@ -1685,7 +1694,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>172° UFO F4 (296.450) [23467]</Name>
+    <Name>-29° UFO F7 (296.450) [23967] тупой</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>255450000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -1694,7 +1703,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>-29° UFO F7 (296.450) [23967] тупой</Name>
+    <Name>172° UFO F4 (296.450) [23467]</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>255450000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -1793,7 +1802,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>172° UFO F4 (297.950) [23467]</Name>
+    <Name>29° UFO F2 (297.950) [22787]</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>256950000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -1802,7 +1811,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>29° UFO F2 (297.950) [22787]</Name>
+    <Name>172° UFO F4 (297.950) [23467]</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>256950000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -2054,7 +2063,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>13° ComSatBw 2 () [36582]</Name>
+    <Name>13° ComSatBw 2 (317.750) [36582]</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>259050000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -2783,7 +2792,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>172° UFO F4 (306.450) [23467]</Name>
+    <Name>-22° UFO F10 (306.450) [25967] тупой</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>265450000</Frequency>
     <DetectorType>NFM</DetectorType>
@@ -2792,7 +2801,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>-22° UFO F10 (306.450) [25967] тупой</Name>
+    <Name>172° UFO F4 (306.450) [23467]</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>265450000</Frequency>
     <DetectorType>NFM</DetectorType>
