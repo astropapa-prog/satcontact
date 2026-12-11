@@ -15,7 +15,10 @@
   var ZOOM_CAP = 30;
   var ID_RE = /^[A-Za-z0-9_-]{1,40}$/;
   var KINDS = ['drawn', 'xyz', 'quadkey'];
-  var FEATURES = [];                // что из поля requires умеет эта версия кода (пока ничего)
+  // Что из поля requires умеет эта версия кода: epsg3395 — эллипсоидная сетка плиток (Яндекс): поле
+  // grid: 'epsg3395' у источника, плитку карты из его плиток собирает map-render.js. Слой подписей такого
+  // источника — отдельная служебная запись (service: true, в меню не показывается), её id — в поле labels.
+  var FEATURES = ['epsg3395'];
   var FETCH_TIMEOUT_MS = 60000;     // плитка, которая не пришла за минуту, — 'network'
   var PLACEHOLDER_MEMO_MAX = 2000;  // столько адресов заглушек помним до перезагрузки страницы
   var FAILS_TO_PAUSE = 10;          // столько отказов поставщика подряд — пауза запросов к нему…
@@ -59,6 +62,34 @@
         ],
         attribution: '© Microsoft',
         hybrid: true
+      },
+      {
+        id: 'yandex',
+        name: 'Яндекс (гибрид)',
+        kind: 'xyz',
+        grid: 'epsg3395',
+        requires: ['epsg3395'],
+        url: 'https://core-sat.maps.yandex.net/tiles?l=sat&x={x}&y={y}&z={z}&lang=ru_RU',
+        minZoom: 0,
+        maxZoom: 18,
+        placeholders: [],
+        attribution: '© Яндекс',
+        hybrid: true,
+        labels: 'yandex-labels'
+      },
+      {
+        id: 'yandex-labels',
+        name: 'Яндекс: подписи',
+        kind: 'xyz',
+        grid: 'epsg3395',
+        requires: ['epsg3395'],
+        service: true,
+        url: 'https://core-renderer-tiles.maps.yandex.net/tiles?l=skl&x={x}&y={y}&z={z}&scale=1&lang=ru_RU',
+        minZoom: 0,
+        maxZoom: 18,
+        placeholders: [],
+        attribution: '',
+        hybrid: false
       },
       {
         id: 'esri',
@@ -238,12 +269,13 @@
     var id = null;
     try { id = window.localStorage.getItem(SELECT_KEY); } catch (e) { id = null; }
     if (id === null) id = memSelected;
-    return id !== null && state.byId.has(id) ? id : DEFAULT_ID;
+    return id !== null && state.byId.has(id) && state.byId.get(id).service !== true ? id : DEFAULT_ID;
   }
 
   // true — источник есть в списке и выбор сохранён.
   function setSelectedId(id) {
     if (typeof id !== 'string' || !state.byId.has(id)) return false;
+    if (state.byId.get(id).service === true) return false; // служебная запись (слой подписей) подложкой не выбирается
     memSelected = id;
     try { window.localStorage.setItem(SELECT_KEY, id); } catch (e) { /* выбор живёт до конца сеанса */ }
     return true;

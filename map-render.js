@@ -34,6 +34,7 @@
   const HIT_PX = 28;
   const FOOTPRINT_FILL_MAX_ZOOM = 8; // глубже заливка зоны покрытия только мешала бы снимку
   const ANCESTOR_MAX_DEPTH = 8;      // на сколько уровней вверх искать плитку-родителя
+  const ELL_STRIP_ROWS = 16;         // плитка источника с эллипсоидной сеткой (Яндекс) пересчитывается полосами такой высоты
   const SMALL_WORLD_PX = 4096;       // мир не шире — рисунок строится сразу на весь мир
 
   const MAJOR_CITIES = [
@@ -558,6 +559,93 @@
     });
   }
 
+  /**
+   * Кусок источника для плитки (z, x, y) ЕГО сетки: картинка и прямоугольник в ней, отвечающий плитке.
+   * Своя плитка — целиком; вместо заглушки поставщика и без сети — часть растянутого родителя
+   * (withAncestor). → { ok, img, sx, sy, sw, sh, from, sourceReason } или { ok: false, reason }.
+   */
+  function sourcePiece(sourceId, z, x, y, signal, withAncestor) {
+    const ts = tileSources();
+    const src = ts.get(sourceId);
+    const minZoom = src && typeof src.minZoom === 'number' ? src.minZoom : 0;
+    let depth = 0;
+    let firstReason = null;
+    function step() {
+      const az = z - depth;
+      if (az < minZoom || depth > ANCESTOR_MAX_DEPTH) return Promise.resolve({ ok: false, reason: firstReason || 'beyond' });
+      if (signal.aborted) return Promise.resolve({ ok: false, reason: 'aborted' });
+      return ts.getTile(sourceId, az, x >> depth, y >> depth, { signal }).then((res) => {
+        if (res.blob) {
+          return decodeBlob(res.blob).then((img) => {
+            const parts = 1 << depth;
+            const sw = img.width / parts, sh = img.height / parts;
+            return {
+              ok: true, img: img, sx: (x & (parts - 1)) * sw, sy: (y & (parts - 1)) * sh, sw: sw, sh: sh,
+              from: depth ? 'ancestor' : res.from, sourceReason: firstReason
+            };
+          }, () => ({ ok: false, reason: 'decode' }));
+        }
+        if (res.reason === 'aborted') return { ok: false, reason: 'aborted' };
+        if (firstReason === null) firstReason = res.reason;
+        if (withAncestor && (res.reason === 'placeholder' || (res.reason === 'network' && lookupIsFree(sourceId)))) {
+          depth += 1;
+          return step();
+        }
+        return { ok: false, reason: firstReason };
+      });
+    }
+    return step();
+  }
+
+  /**
+   * Плитка карты из источника с ЭЛЛИПСОИДНОЙ сеткой (Яндекс, grid: 'epsg3395'). Карта стоит в обычной
+   * сетке, а у такого источника та же широта лежит в другой строке и даже в другой плитке, поэтому
+   * плитка карты собирается полосами из одной-двух его плиток (Geo.ellStrips). Поверх снимка — слой
+   * подписей источника (поле labels), если он есть и пришёл; не пришёл — остаётся снимок.
+   */
+  function loadTileEll(sourceId, z, x, y, el, signal) {
+    const ts = tileSources();
+    const src = ts.get(sourceId);
+    const strips = Geo.ellStrips(z, y, ELL_STRIP_ROWS);
+    const rows = [];
+    strips.forEach((s) => { if (rows.indexOf(s.ty) === -1) rows.push(s.ty); });
+    if (!rows.length) return Promise.resolve({ ok: false, reason: 'beyond' });
+    const labelsId = src && typeof src.labels === 'string' && ts.get(src.labels) ? src.labels : null;
+    const noPiece = () => ({ ok: false, reason: 'error' });
+    const base = Promise.all(rows.map((ty) => sourcePiece(sourceId, z, x, ty, signal, true)));
+    const labels = labelsId
+      ? Promise.all(rows.map((ty) => sourcePiece(labelsId, z, x, ty, signal, false).then(null, noPiece)))
+      : Promise.resolve([]);
+    return Promise.all([base, labels]).then((got) => {
+      const pieces = got[0], lab = got[1];
+      const ctx = el.getContext('2d');
+      const good = pieces.filter((p) => p.ok);
+      const size = Geo.TILE_SIZE;
+      const paint = (list) => {
+        strips.forEach((s) => {
+          const p = list[rows.indexOf(s.ty)];
+          if (!p || !p.ok) return;
+          const k = p.sh / size;
+          ctx.drawImage(p.img, p.sx, p.sy + s.s0 * k, p.sw, (s.s1 - s.s0) * k, 0, s.r0, size, s.r1 - s.r0);
+        });
+      };
+      if (ctx && good.length) {
+        paint(pieces);
+        paint(lab);
+      }
+      pieces.concat(lab).forEach((p) => { if (p && p.ok && typeof p.img.close === 'function') p.img.close(); });
+      if (pieces.some((p) => !p.ok && p.reason === 'aborted')) return { ok: false, reason: 'aborted' };
+      if (!ctx || !good.length) return { ok: false, reason: (pieces[0] && pieces[0].reason) || 'network' };
+      const bad = pieces.find((p) => !p.ok);
+      const anc = good.find((p) => p.from === 'ancestor');
+      return {
+        ok: true,
+        from: anc ? 'ancestor' : (good.some((p) => p.from === 'net') ? 'net' : 'cache'),
+        sourceReason: bad ? bad.reason : (anc ? anc.sourceReason : null)
+      };
+    });
+  }
+
   function noteTileResult(sourceId, info) {
     if (!tileStats || !currentSource || currentSource.id !== sourceId) return;
     if (info.ok) {
@@ -590,7 +678,9 @@
         const ctrl = new AbortController();
         el._scAbort = ctrl;
         const sourceId = this._scSourceId;
-        loadTile(sourceId, coords.z, coords.x, coords.y, el, ctrl.signal).then((info) => {
+        const src = tileSources().get(sourceId);
+        const load = src && src.grid === 'epsg3395' ? loadTileEll : loadTile;
+        load(sourceId, coords.z, coords.x, coords.y, el, ctrl.signal).then((info) => {
           noteTileResult(sourceId, info);
           done(info.ok ? null : new Error(info.reason), el);
         }, (err) => {

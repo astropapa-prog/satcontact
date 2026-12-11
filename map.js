@@ -64,6 +64,7 @@
     const selected = ts.getSelectedId();
     mapSourceSelect.textContent = '';
     ts.list().forEach((src) => {
+      if (src.service === true) return; // служебная запись (слой подписей): подложкой не выбирается
       const opt = document.createElement('option');
       opt.value = src.id;
       opt.textContent = src.name;

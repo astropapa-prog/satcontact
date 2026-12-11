@@ -13,6 +13,7 @@
   var WGS84_A = 6378137;               // большая полуось, м
   var WGS84_E2 = 0.00669437999014;     // квадрат эксцентриситета
   var EARTH_RADIUS_KM = 6378.135;      // радиус для зоны покрытия (как в прежней карте)
+  var WGS84_E = 0.0818191908426215;    // эксцентриситет эллипсоида WGS84
   var D2R = Math.PI / 180;
   var R2D = 180 / Math.PI;
 
@@ -37,6 +38,61 @@
 
   function lonToX(lon, z) {
     return lonToUnit(lon) * worldSize(z);
+  }
+
+  /**
+   * Широта → доля мира по вертикали в ЭЛЛИПСОИДНОЙ проекции Меркатора (EPSG:3395, сетка плиток Яндекса):
+   * 0 — верх квадратного мира, 0.5 — экватор. У обычных плиток (Web Mercator, latToUnit) Земля — шар,
+   * поэтому одна и та же широта стоит в двух сетках на разной высоте.
+   */
+  function latToUnitEll(lat) {
+    var f = lat * D2R;
+    var es = WGS84_E * Math.sin(f);
+    var ts = Math.tan(Math.PI / 4 + f / 2) * Math.pow((1 - es) / (1 + es), WGS84_E / 2);
+    return 0.5 - Math.log(ts) / (2 * Math.PI);
+  }
+
+  /**
+   * Строки плитки обычной сетки (z, y) в «мировых пикселях» эллипсоидной сетки того же уровня:
+   * массив из TILE_SIZE + 1 чисел — верхняя граница каждой строки и нижняя граница последней.
+   */
+  function ellRowBounds(z, y) {
+    var ws = worldSize(z);
+    var out = new Array(TILE_SIZE + 1);
+    for (var r = 0; r <= TILE_SIZE; r++) {
+      out[r] = latToUnitEll(yToLat(y * TILE_SIZE + r, z)) * ws;
+    }
+    return out;
+  }
+
+  /**
+   * Из каких плиток эллипсоидной сетки и какими полосами собрать плитку обычной сетки (z, y).
+   * Полоса — подряд идущие строки плитки карты (не больше maxRows), которые берутся из одной плитки
+   * поставщика: { ty — ряд плитки поставщика, r0, r1 — строки плитки карты [r0, r1),
+   * s0, s1 — им соответствуют строки плитки поставщика [s0, s1), в пикселях от её верха }.
+   * Плиток поставщика за краем сетки нет — такие полосы пропускаются.
+   */
+  function ellStrips(z, y, maxRows) {
+    var b = ellRowBounds(z, y);
+    var n = Math.pow(2, z);
+    var step = maxRows || 16;
+    var strips = [];
+    var r0 = 0;
+    while (r0 < TILE_SIZE) {
+      var ty = Math.floor((b[r0] + b[r0 + 1]) / 2 / TILE_SIZE);
+      var r1 = r0 + 1;
+      while (r1 < TILE_SIZE && r1 - r0 < step && Math.floor((b[r1] + b[r1 + 1]) / 2 / TILE_SIZE) === ty) r1++;
+      if (ty >= 0 && ty < n) {
+        var top = ty * TILE_SIZE;
+        strips.push({
+          ty: ty, r0: r0, r1: r1,
+          s0: Math.max(0, b[r0] - top),
+          s1: Math.min(TILE_SIZE, b[r1] - top)
+        });
+      }
+      r0 = r1;
+    }
+    return strips;
   }
 
   function latToY(lat, z) {
@@ -201,6 +257,9 @@
     clampLat: clampLat,
     lonToUnit: lonToUnit,
     latToUnit: latToUnit,
+    latToUnitEll: latToUnitEll,
+    ellRowBounds: ellRowBounds,
+    ellStrips: ellStrips,
     lonToX: lonToX,
     latToY: latToY,
     xToLon: xToLon,
