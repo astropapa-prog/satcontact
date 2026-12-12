@@ -84,7 +84,8 @@
      Живёт, пока открыта страница: выход из AR его не сбрасывает, в хранилище браузера он не пишется.
      { kind: 'point', lat, lon, from, at, sourceId } — метка на снимке карты (азимут считается от нынешнего места);
      { kind: 'azimuth', azimuth, from, at } — азимут ориентира числом (от географического севера).
-     from — место, откуда ориентир выбран: { lat, lon, accuracy, source } или null, если места не было. */
+     from — место, откуда ориентир выбран: { lat, lon, accuracy, source }; у азимута числом, введённого без места, —
+     null до первого появившегося места (bindLandmarkPlace). */
   let landmark = null;
   // После калибровки по ориентиру — где рисовать его метку: { azimuth, elevation, distance }; высота — где была ось
   // камеры (прицел) в момент нажатия «Зафиксировать».
@@ -724,6 +725,7 @@
   }
 
   function updateCalibTargetsAvailability() {
+    bindLandmarkPlace(getGpsCoords());
     var states = getCalibTargetStates();
     var byId = {};
     var skyKnown = false;
@@ -904,7 +906,8 @@
    * → { kind, usable, azimuth, distance, moved, place, block — почему нельзя, warnings — о чём предупредить }.
    * Метка на карте: азимут и расстояние — обратная задача на эллипсоиде от нынешнего места до метки; нельзя без места,
    * при месте хуже LANDMARK_ACC_MAX_M (и «по сети») и если отсюда до места выбора дальше LANDMARK_MOVE_M.
-   * Азимут числом: годен без места; нельзя, только если место выбора известно и до него дальше LANDMARK_MOVE_M.
+   * Азимут числом: годен без места; нельзя, если отсюда до места выбора дальше LANDMARK_MOVE_M (место выбора — место
+   * при вводе или первое появившееся после, bindLandmarkPlace).
    */
   function assessLandmark(lm, coords) {
     var res = { kind: lm ? lm.kind : null, usable: false, azimuth: null, distance: null, moved: null,
@@ -965,6 +968,15 @@
     }
     res.usable = true;
     return res;
+  }
+
+  /**
+   * Азимут числом, введённый без места: местом выбора становится первое место, что появилось после ввода, — дальше
+   * то же правило «ушёл дальше LANDMARK_MOVE_M — не предлагается». Пока места нет, в панели — предупреждение.
+   */
+  function bindLandmarkPlace(coords) {
+    if (!landmark || landmark.from || !coords) return;
+    landmark.from = { lat: coords.latitude, lon: coords.longitude, accuracy: coords.accuracy, source: coords.source };
   }
 
   function landmarkButton() {
@@ -1443,6 +1455,7 @@
   function arGpsChangeHandler(payload) {
     if (payload && payload.coords) {
       var c = payload.coords;
+      bindLandmarkPlace(c);           // азимут числом, введённый без места, — к первому появившемуся месту
       if (calibState !== 'rendering') {
         magneticDeclination = getMagneticDeclination(c.latitude, c.longitude, (c.altitude || 0) / 1000);
         refreshOrientationMatrix();
