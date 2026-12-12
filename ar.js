@@ -86,6 +86,7 @@
   let allTrajectories = {};         // noradId → [{ az, el }] from Worker
   let prevPositions = {};           // noradId → { az, el, time }
   let currentPositions = {};        // noradId → { az, el, time }
+  let tickPositions = {};           // noradId → { azimuth, elevation, distance } последнего такта, и под горизонтом
   let trajectoryTimerId = null;     // ~1.3s Worker request timer
   const TRAJECTORY_INTERVAL_MS = 1300;
 
@@ -787,6 +788,7 @@
       focusedNoradId = null;
     }
     if (elCrosshair) elCrosshair.classList.toggle('visible', state === 'focus');
+    updateHud();                    // строка АЗ/ЭЛ — сразу для нового фокуса, по последнему такту
     document.dispatchEvent(new CustomEvent('satcontact:ar-focus', {
       detail: { focusedIds: noradId ? [noradId] : [] }
     }));
@@ -818,7 +820,6 @@
   function slowLoop() {
     if (!active) return;
 
-    updateHud();
     updateArGpsStatusRow();
 
     // орбиты не загрузились — пробуем снова: сеть могла появиться
@@ -828,6 +829,13 @@
       updateCalibButtons();
     }
 
+    recomputePositions();
+    // Строка АЗ/ЭЛ — после пересчёта: в ней положение из этого же такта
+    updateHud();
+  }
+
+  /** Такт положений: где сейчас каждый спутник набора; кто над горизонтом — идёт в кадр (visibleSatellites). */
+  function recomputePositions() {
     var coords = getGpsCoords();
     if (!coords) return;
 
@@ -843,12 +851,15 @@
     };
 
     var newVisible = [];
+    var newTick = {};
     for (var i = 0; i < currentNoradIds.length; i++) {
       var nid = currentNoradIds[i];
       var tleData = tleCache.get(nid);
       if (!tleData) continue;
       var pos = window.SatContactTle.computeSatellite(tleData, observer, now);
-      if (pos && pos.elevation > 0) {
+      if (!pos) continue;
+      newTick[nid] = { azimuth: pos.azimuth, elevation: pos.elevation, distance: pos.distance };
+      if (pos.elevation > 0) {
         newVisible.push({
           noradId: nid,
           name: currentNoradIdToName[nid] || nid,
@@ -867,6 +878,7 @@
       }
     }
     visibleSatellites = newVisible;
+    tickPositions = newTick;
   }
 
   /* ==========================================================================
@@ -1058,20 +1070,15 @@
   function updateHud() {
     var showTel = (state === 'focus' && focusedNoradId);
     if (elTelemetryRow) elTelemetryRow.hidden = !showTel;
+    if (!showTel) return;
 
-    if (showTel) {
-      var focSat = null;
-      for (var i = 0; i < visibleSatellites.length; i++) {
-        if (visibleSatellites[i].noradId === focusedNoradId) { focSat = visibleSatellites[i]; break; }
-      }
-      if (focSat) {
-        var fmtAz = window.SatContactTle ? window.SatContactTle.formatAzimuth(focSat.azimuth) : focSat.azimuth.toFixed(1) + '\u00B0';
-        var fmtEl = window.SatContactTle ? window.SatContactTle.formatElevation(focSat.elevation) : focSat.elevation.toFixed(1) + '\u00B0';
-        if (elTelAz) elTelAz.textContent = 'АЗ: ' + fmtAz;
-        if (elTelEl) elTelEl.textContent = 'ЭЛ: ' + fmtEl;
-        if (elTelDist) elTelDist.textContent = 'ДИСТ: ' + Math.round(focSat.distance) + ' км';
-      }
-    }
+    // Положение спутника в фокусе из последнего такта — и под горизонтом: тогда строка ЭЛ так и пишет
+    // («За горизонтом», formatElevation). Такта ещё не было или орбиты спутника нет — прочерки.
+    var pos = tickPositions[focusedNoradId] || null;
+    var T = window.SatContactTle;
+    if (elTelAz) elTelAz.textContent = 'АЗ: ' + (pos ? T.formatAzimuth(pos.azimuth) : '---°');
+    if (elTelEl) elTelEl.textContent = 'ЭЛ: ' + (pos ? T.formatElevation(pos.elevation) : '---°');
+    if (elTelDist) elTelDist.textContent = 'ДИСТ: ' + (pos ? Math.round(pos.distance) + ' км' : '--- км');
   }
 
   /* ==========================================================================
@@ -1144,6 +1151,7 @@
     allTrajectories = {};
     prevPositions = {};
     currentPositions = {};
+    tickPositions = {};
     if (renderingStarted) {
       requestWorkerTrajectories();
     }
@@ -1254,6 +1262,7 @@
     allTrajectories = {};
     prevPositions = {};
     currentPositions = {};
+    tickPositions = {};
 
     currentNoradIds = (options && options.noradIds) || [];
     currentNoradIdToName = (options && options.noradIdToName) || {};
@@ -1352,6 +1361,7 @@
     allTrajectories = {};
     prevPositions = {};
     currentPositions = {};
+    tickPositions = {};
   }
 
   window.initAr = initAr;
