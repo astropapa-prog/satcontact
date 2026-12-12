@@ -782,17 +782,51 @@
     updateSendBtnState();
   }
 
+  // Кому уйдёт ответ на личное сообщение: собеседнику этой переписки — автору сообщения,
+  // а если отвечают на своё — его адресату. Адресат неизвестен — null.
+  function dmPeerOf(msg) {
+    if (msg.author_hash === userHash) {
+      return (msg.private && msg.private.to_hash)
+        ? { hash: msg.private.to_hash, author: msg.private.to_author || '' }
+        : null;
+    }
+    return msg.author_hash ? { hash: msg.author_hash, author: msg.author || '' } : null;
+  }
+
   function setPendingReply(data, isDm) {
+    // 🔒 — личное автору сообщения
+    var dmTo = isDm ? { hash: data.hash, author: data.author } : null;
+
+    // Ответ на личное сообщение (и ↩️, и 🔒) — всегда личное: цитата личного не должна попасть в публичный файл
+    var quotedDm = null;
+    for (var i = 0; i < loadedDmMessages.length; i++) {
+      if (loadedDmMessages[i]._filename === data.filename) { quotedDm = loadedDmMessages[i]; break; }
+    }
+    if (quotedDm || /-dm\.json$/.test(data.filename || '')) {
+      isDm = true;
+      if (quotedDm) {
+        dmTo = dmPeerOf(quotedDm);
+      } else {
+        dmTo = (data.hash && data.hash !== userHash) ? { hash: data.hash, author: data.author } : null;
+      }
+      if (!dmTo) return; // адресат неизвестен — ответ не выбирается, отправлять некому
+    }
+
     pendingReply = {
       hash: data.hash,
       author: data.author,
       text: data.text,
       filename: data.filename,
-      isDm: isDm
+      isDm: isDm,
+      toHash: dmTo ? dmTo.hash : '',
+      toAuthor: dmTo ? dmTo.author : ''
     };
     if (els.replyPreview) els.replyPreview.hidden = false;
     if (els.replyAuthor) {
-      els.replyAuthor.textContent = (isDm ? '\uD83D\uDD12 ' : '\u21A9 ') + data.author;
+      var replyLabel = (isDm ? '\uD83D\uDD12 ' : '\u21A9 ') + data.author;
+      // ответ на своё личное: показать, кому он уйдёт
+      if (isDm && dmTo.hash !== data.hash) replyLabel += ' \u2192 ' + dmTo.author;
+      els.replyAuthor.textContent = replyLabel;
       els.replyAuthor.style.color = data.hash ? hashToColor(data.hash) : '';
     }
     if (els.replyText) els.replyText.textContent = data.text || '';
@@ -804,11 +838,23 @@
   // ═══════════════════════════════════════════
   // SEND MESSAGE
   // ═══════════════════════════════════════════
+  // В фильтре «Личные» уходит только личное: пока не выбран адресат (🔒 или ↩️ на личном сообщении),
+  // отправки нет — ни кнопкой ➤, ни клавишей Enter. Иначе набранное ушло бы публичным сообщением.
+  function isDmSendBlocked() {
+    return activeFilter === 'dm' && !(pendingReply && pendingReply.isDm);
+  }
+
   async function sendMessage() {
     if (!callsign || !userHash) { showAuthModal(); return; }
+    if (isDmSendBlocked()) return;
 
     const text = (els.textInput ? els.textInput.value.trim() : '');
     if (!text && !pendingMedia && !pendingAttach) return;
+
+    // Ответ и адресат берутся один раз, до загрузки файла: если ответ снимут, пока файл грузится,
+    // личное сообщение не станет публичным
+    const reply = pendingReply;
+    const isDm = !!(reply && reply.isDm);
 
     if (els.sendBtn) els.sendBtn.disabled = true;
     const ts = Date.now();
@@ -862,7 +908,6 @@
       }
 
       // Build message JSON
-      var isDm = pendingReply && pendingReply.isDm;
       const messageData = {
         v: 1,
         author: callsign,
@@ -872,15 +917,15 @@
         attachments: attachArr,
         ts: ts,
         edited_at: null,
-        reply_to: pendingReply ? {
-          hash: pendingReply.hash,
-          author: pendingReply.author,
-          text: pendingReply.text,
-          filename: pendingReply.filename
+        reply_to: reply ? {
+          hash: reply.hash,
+          author: reply.author,
+          text: reply.text,
+          filename: reply.filename
         } : null,
         private: isDm ? {
-          to_hash: pendingReply.hash,
-          to_author: pendingReply.author
+          to_hash: reply.toHash,
+          to_author: reply.toAuthor
         } : null
       };
 
@@ -1390,9 +1435,9 @@
     var hasMedia = !!pendingMedia || !!pendingAttach;
     var hasAuth = !!(callsign && userHash);
 
-    if (activeFilter === 'dm' && !pendingReply) {
+    if (isDmSendBlocked()) {
       els.sendBtn.disabled = true;
-      if (els.textInput) els.textInput.placeholder = 'Нажмите \uD83D\uDD12 на сообщении для ответа в личку';
+      if (els.textInput) els.textInput.placeholder = 'Нажмите \u21A9\uFE0F или \uD83D\uDD12 на сообщении для ответа в личку';
       return;
     }
     if (els.textInput && activeFilter === 'dm' && pendingReply) {

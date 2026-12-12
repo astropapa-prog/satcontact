@@ -6,7 +6,21 @@
 (function () {
   'use strict';
 
-  const CACHE_VERSION = 'satcontact-v30';
+  const CACHE_VERSION = 'satcontact-v31';
+
+  // Новая версия сайта (controllerchange) перезагружает страницу: сразу, если вкладка на экране, иначе при
+  // возврате на неё. Пока открыт экран AR, перезагрузка ждёт выхода из него (closeArView): она сбросила бы
+  // калибровку.
+  var swReloadPending = false;
+
+  function reloadForNewVersion() {
+    if (!swReloadPending) return;
+    if (arView && !arView.hidden) return;
+    if (document.visibilityState !== 'visible') return;
+    swReloadPending = false;
+    document.removeEventListener('visibilitychange', reloadForNewVersion);
+    location.reload();
+  }
 
   if ('serviceWorker' in navigator) {
     var swController = navigator.serviceWorker.controller;
@@ -14,16 +28,9 @@
     navigator.serviceWorker.addEventListener('controllerchange', function () {
       if (swController) {
         swController = null;
-        if (document.visibilityState === 'visible') {
-          location.reload();
-        } else {
-          document.addEventListener('visibilitychange', function onVisible() {
-            if (document.visibilityState === 'visible') {
-              document.removeEventListener('visibilitychange', onVisible);
-              location.reload();
-            }
-          });
-        }
+        swReloadPending = true;
+        document.addEventListener('visibilitychange', reloadForNewVersion);
+        reloadForNewVersion();
       }
     });
     navigator.serviceWorker.register('sw.js');
@@ -635,6 +642,7 @@
     if (typeof window.cleanupAr === 'function') {
       window.cleanupAr();
     }
+    reloadForNewVersion(); // обновление сайта, отложенное на время AR
   }
 
   function openNewsView() {

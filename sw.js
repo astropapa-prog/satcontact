@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'satcontact-v30';
+const CACHE_VERSION = 'satcontact-v31';
 const RUNTIME_CACHE = 'satcontact-runtime';
 
 const PRECACHE_URLS = [
@@ -26,6 +26,7 @@ const PRECACHE_URLS = [
   'data/Frequencies.xml',
   'data/countries-50m.json',
   'data/map-sources.json',
+  'data/tle.txt',
   'data/board.html',
   'data/board-media/SatContact_.docx',
   'data/board-media/SatContact_.txt',
