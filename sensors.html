@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#1c242d">
+  <meta name="robots" content="noindex">
+  <title>SatContact — датчики</title>
+  <style>
+    :root {
+      --bg: #1c242d; --card: #212d3b; --line: #2c3a4b; --text: #ffffff; --dim: #8a9ba8;
+      --accent: #5288c1; --accent2: #6a9dd4; --warn: #e0a84f;
+    }
+    * { box-sizing: border-box; }
+    html { -webkit-text-size-adjust: 100%; }
+    body {
+      margin: 0; padding: 12px 12px 40px; background: var(--bg); color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; font-size: 16px; line-height: 1.4;
+    }
+    h1 { font-size: 22px; margin: 4px 0 2px; }
+    h2 { font-size: 18px; margin: 0 0 8px; }
+    h3 { font-size: 16px; margin: 0 0 6px; }
+    p { margin: 4px 0; }
+    .sub, .note { color: var(--dim); font-size: 14px; }
+    .warn { color: var(--warn); font-size: 15px; }
+    section { background: var(--card); border-radius: 10px; padding: 12px; margin: 12px 0; }
+    button {
+      font: inherit; color: var(--text); background: var(--accent); border: 0; border-radius: 10px;
+      padding: 12px 14px; margin: 4px 0; cursor: pointer;
+    }
+    button:disabled { background: #3a4756; color: var(--dim); }
+    button.big { display: block; width: 100%; font-size: 18px; padding: 16px; margin-top: 10px; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+    .row button { flex: 1 1 0; min-width: 60px; background: #2f3f52; }
+    .row button.on { background: var(--accent2); }
+    table { width: 100%; border-collapse: collapse; font-size: 15px; }
+    th, td { text-align: left; padding: 5px 4px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { color: var(--dim); font-weight: normal; }
+    td.v { font-family: "Courier New", Consolas, monospace; font-size: 14px; }
+    .diff { margin-top: 10px; font-size: 16px; }
+    .diff b { font-family: "Courier New", Consolas, monospace; }
+    #runBox { position: sticky; top: 0; z-index: 5; border: 2px solid var(--accent2); }
+    #runHint { font-size: 20px; margin: 8px 0; }
+    #runTime { font-size: 28px; font-family: "Courier New", Consolas, monospace; }
+    #runLive { color: var(--dim); font-size: 14px; }
+    .card { border-top: 1px solid var(--line); padding: 8px 0; }
+    .card p { font-size: 14px; }
+    #xrOverlay {
+      position: fixed; inset: 0; z-index: 10; padding: 16px; color: #fff; background: transparent;
+      text-shadow: 0 0 4px #000, 0 0 2px #000; font-size: 20px;
+    }
+    #xrOverlay button { background: rgba(0, 0, 0, 0.5); border: 1px solid #fff; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <h1>Датчики телефона</h1>
+  <p class="sub">Тестовая страница SatContact: замеры датчиков для AR. Ваше место страница не спрашивает и в файл не пишет.</p>
+  <p id="webviewNote" class="warn" hidden></p>
+
+  <section id="secStart">
+    <button id="btnStart" class="big">Включить датчики</button>
+    <p id="startNote" class="note">Нажмите. Если браузер спросит разрешение на датчики движения — разрешите.</p>
+  </section>
+
+  <section id="runBox" hidden>
+    <h2 id="runTitle">Замер</h2>
+    <p id="runHint"></p>
+    <p id="runTime"></p>
+    <p id="runLive"></p>
+    <p id="runWake" class="note"></p>
+    <button id="btnStop">Стоп</button>
+  </section>
+
+  <section id="secFeeds">
+    <h2>Ленты ориентации</h2>
+    <table>
+      <tr><th></th><th>С компасом</th><th>Обычная</th></tr>
+      <tr><th>Идёт</th><td id="fAbsGo">—</td><td id="fRelGo">—</td></tr>
+      <tr><th>Событий в секунду</th><td class="v" id="fAbsHz">—</td><td class="v" id="fRelHz">—</td></tr>
+      <tr><th>Флаг absolute</th><td class="v" id="fAbsFlag">—</td><td class="v" id="fRelFlag">—</td></tr>
+      <tr><th>α / β / γ</th><td class="v" id="fAbsAng">—</td><td class="v" id="fRelAng">—</td></tr>
+      <tr><th>Курс оси камеры</th><td class="v" id="fAbsCourse">—</td><td class="v" id="fRelCourse">—</td></tr>
+      <tr><th>Высота оси камеры</th><td class="v" id="fAbsEl">—</td><td class="v" id="fRelEl">—</td></tr>
+    </table>
+    <p class="diff">Разность курсов (с компасом − обычная): по оси камеры <b id="dCam">—</b>, по повороту <b id="dYaw">—</b></p>
+    <p id="feedsNote" class="note"></p>
+    <p class="note">Chrome присылает событие, только когда угол изменился на 0,1° и больше: у неподвижного телефона событий бывает мало — это не поломка.</p>
+  </section>
+
+  <section id="secTests">
+    <h2>Замеры</h2>
+    <p id="testsNote" class="warn"></p>
+    <button id="btnRest" class="big">Покой, 10 мин</button>
+    <p class="note">Поставьте телефон стоймя (прислоните к стене, книге или кружке), камерой от себя, и не трогайте. Экран будет гореть.</p>
+    <div class="row">
+      <span>Запись:</span>
+      <button data-rec="10">10 с</button>
+      <button data-rec="30">30 с</button>
+      <button data-rec="60">60 с</button>
+      <button data-rec="120">120 с</button>
+    </div>
+    <button id="btnRecord" class="big">Запись 30 с</button>
+    <p class="note">Держите телефон как в AR и медленно поводите: на небо, вправо-влево, наклоните вбок.</p>
+    <button id="btnMagnet" class="big">Магнит, 1 мин</button>
+    <p id="magnetNote" class="note"></p>
+  </section>
+
+  <section id="secGeneric">
+    <h2>Generic Sensor API</h2>
+    <table>
+      <tr><th>AbsoluteOrientationSensor</th><td id="gAbs">—</td></tr>
+      <tr><th>RelativeOrientationSensor</th><td id="gRel">—</td></tr>
+      <tr><th>Magnetometer</th><td id="gMag">—</td></tr>
+    </table>
+    <button id="btnGeneric" class="big">Проверить, 5 с</button>
+    <p id="gNote" class="note">Телефон можно держать как угодно.</p>
+  </section>
+
+  <section id="secXr">
+    <h2>WebXR (AR от Chrome)</h2>
+    <p id="xrSupport">WebXR immersive-ar: проверяем…</p>
+    <button id="btnXr" class="big" disabled>Опыт WebXR, 30 с</button>
+    <p id="xrNote" class="note"></p>
+    <p id="xrResult"></p>
+  </section>
+
+  <section id="secResults">
+    <h2>Итоги</h2>
+    <div id="results">Замеров ещё нет.</div>
+    <button id="btnSave" class="big" disabled>Сохранить файл</button>
+    <p id="saveNote" class="note">Файл ляжет в «Загрузки» телефона. Места в нём нет. Сохраняйте после всех замеров: в файл попадает всё, что есть на странице.</p>
+  </section>
+
+  <section id="secInfo">
+    <h2>О странице</h2>
+    <table>
+      <tr><th>Кадров в секунду</th><td class="v" id="iFps">—</td></tr>
+      <tr><th>Версия сайта</th><td class="v" id="iSite">—</td></tr>
+      <tr><th>Страница датчиков</th><td class="v" id="iPage">—</td></tr>
+      <tr><th>Телефон</th><td id="iPhone">—</td></tr>
+      <tr><th>Система</th><td id="iOs">—</td></tr>
+      <tr><th>Браузер</th><td id="iBrowser">—</td></tr>
+      <tr><th>Экран</th><td id="iScreen">—</td></tr>
+      <tr><th>Защищённая страница</th><td id="iSecure">—</td></tr>
+    </table>
+  </section>
+
+  <div id="xrOverlay" hidden>
+    <p id="xrPhase"></p>
+    <p id="xrTime"></p>
+    <p id="xrPose"></p>
+    <button id="xrEnd">Закончить</button>
+  </div>
+
+  <script src="sensors.js"></script>
+</body>
+</html>
