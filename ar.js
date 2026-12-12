@@ -49,6 +49,7 @@
   let sensorState = { alpha: 0, beta: 0, gamma: 0, absolute: false, timestamp: 0 };
   let sensorReady = false;
   let orientationMatrix = new Float64Array(9); // 3x3 rotation matrix
+  const headingMatrix = new Float64Array(9);   // матрица без поправки — только для курса при калибровке
   let calibrationDelta = 0;         // azimuth correction in degrees
   let magneticDeclination = 0;
 
@@ -343,32 +344,39 @@
   /* ==========================================================================
      Матрица ориентации: R^T (world→device), row-major, ZXY Euler
      ========================================================================== */
-  function computeOrientationMatrix(alpha, beta, gamma) {
+  function computeOrientationMatrix(alpha, beta, gamma, out) {
     const a = alpha * DEG;
     const b = beta * DEG;
     const g = gamma * DEG;
     const ca = Math.cos(a), sa = Math.sin(a);
     const cb = Math.cos(b), sb = Math.sin(b);
     const cg = Math.cos(g), sg = Math.sin(g);
-
+    const m = out || orientationMatrix; // куда писать; без out — в матрицу кадра
     // R = Rz(α)·Rx(β)·Ry(γ) — device→world (ZXY Euler).
     // Хранится R^T (world→device) row-major: Row_i · v_world = (R^T · v)[i].
     // Проекция, шейдер и aiming используют m[row]·v напрямую.
-    orientationMatrix[0] =  ca * cg - sa * sb * sg;
-    orientationMatrix[1] =  sa * cg + ca * sb * sg;
-    orientationMatrix[2] = -cb * sg;
-    orientationMatrix[3] = -sa * cb;
-    orientationMatrix[4] =  ca * cb;
-    orientationMatrix[5] =  sb;
-    orientationMatrix[6] =  ca * sg + sa * sb * cg;
-    orientationMatrix[7] =  sa * sg - ca * sb * cg;
-    orientationMatrix[8] =  cb * cg;
+    m[0] =  ca * cg - sa * sb * sg;
+    m[1] =  sa * cg + ca * sb * sg;
+    m[2] = -cb * sg;
+    m[3] = -sa * cb;
+    m[4] =  ca * cb;
+    m[5] =  sb;
+    m[6] =  ca * sg + sa * sb * cg;
+    m[7] =  sa * sg - ca * sb * cg;
+    m[8] =  cb * cg;
   }
-
 
   function refreshOrientationMatrix() {
     var alpha = sensorState.alpha - calibrationDelta - magneticDeclination;
     computeOrientationMatrix(alpha, sensorState.beta, sensorState.gamma);
+  }
+
+  /**
+   * Азимут оси камеры в мире, градусы 0…360 (0 — север, 90 — восток).
+   * Ось камеры в мире = R·(0, 0, −1) = −(m6, m7, m8): так же её берёт звуковой прицел в ar-render.js.
+   */
+  function cameraAxisAzimuth(m) {
+    return (Math.atan2(-m[6], -m[7]) * RAD + 360) % 360;
   }
 
   /* ==========================================================================
@@ -627,7 +635,12 @@
     var truePos = fn(obs, now);
     if (!truePos) return;
 
-    var sensorAz = ((360 - sensorState.alpha + magneticDeclination) % 360 + 360) % 360;
+    // Курс камеры — азимут её оси в мире по полной матрице, а не по одному углу alpha: alpha меняется
+    // и от наклона телефона вбок. Матрица для курса собирается заново из нынешних углов датчика с нулевой
+    // поправкой: хранимая могла остаться от прошлой калибровки («Калиб.» обнуляет поправку, а матрица
+    // до нового события датчика — прежняя). Склонение входит в курс и в матрицу кадра одинаково и сокращается.
+    computeOrientationMatrix(sensorState.alpha - magneticDeclination, sensorState.beta, sensorState.gamma, headingMatrix);
+    var sensorAz = cameraAxisAzimuth(headingMatrix);
     calibrationDelta = truePos.azimuth - sensorAz;
     if (calibrationDelta > 180) calibrationDelta -= 360;
     if (calibrationDelta < -180) calibrationDelta += 360;
