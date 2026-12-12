@@ -24,7 +24,7 @@
 
   /* ====== DOM ====== */
   let elVideo, elCanvas, elCanvasGL, elBack, elShowAll;
-  let elSoundToggle, elHud;
+  let elSoundToggle;
   let elTelemetryRow, elTelAz, elTelEl, elTelDist;
   let elFallback, elFallbackBack, elCrosshair, elCalibCrosshair;
   let elCalibPanel;
@@ -47,7 +47,6 @@
   let currentNoradIdToName = {};
   let initialNoradIds = [];
   let initialNoradIdToName = {};
-  let currentNoradIdToFreq = {};
   let showAllActive = false;
   let cameraStream = null;
 
@@ -979,7 +978,8 @@
         fovLongDeg: DEFAULT_FOV_LONG_DEG,
         streamWidth: elVideo ? elVideo.videoWidth : 0,
         streamHeight: elVideo ? elVideo.videoHeight : 0,
-        noradIdToFreq: currentNoradIdToFreq
+        // набор AR: по месту спутника в нём выбирается цвет — один у метки и у линии
+        noradIds: currentNoradIds
       });
     }
 
@@ -1107,9 +1107,13 @@
   }
 
   function onBackClick() { if (window.closeArView) window.closeArView(); }
+  /** Подсветка «ВСЕ» — ровно тогда, когда режим включён. */
+  function syncShowAllButton() {
+    if (elShowAll) elShowAll.classList.toggle('active', showAllActive);
+  }
+
   function onShowAllClick() {
     showAllActive = !showAllActive;
-    if (elShowAll) elShowAll.classList.toggle('active', showAllActive);
 
     if (showAllActive) {
       var filteredEntries = typeof window.getSatContactFilteredEntries === 'function'
@@ -1130,7 +1134,12 @@
         }
       }
       var allIds = Object.keys(idSet);
-      if (!allIds.length) { showAllActive = false; return; }
+      if (!allIds.length) {
+        // список пуст — включать нечего: «ВСЕ» не подсвечивается, как тумблер на карте
+        showAllActive = false;
+        syncShowAllButton();
+        return;
+      }
       currentNoradIds = allIds;
       currentNoradIdToName = nameMap;
     } else {
@@ -1145,8 +1154,9 @@
         currentNoradIdToName = Object.assign({}, initialNoradIdToName);
       }
     }
+    syncShowAllButton();
 
-    var keepFocus = !showAllActive && focusedNoradId && currentNoradIds.indexOf(String(focusedNoradId)) !== -1;
+    var keepFocus =!showAllActive && focusedNoradId && currentNoradIds.indexOf(String(focusedNoradId)) !== -1;
     if (!keepFocus) setFocus(null);
     allTrajectories = {};
     prevPositions = {};
@@ -1200,7 +1210,6 @@
     elBack = document.getElementById('arBack');
     elShowAll = document.getElementById('arShowAll');
     elSoundToggle = document.getElementById('arSoundToggle');
-    elHud = document.getElementById('arHud');
     elTelemetryRow = document.getElementById('arTelemetryRow');
     elTelAz = document.getElementById('arTelAz');
     elTelEl = document.getElementById('arTelEl');
@@ -1269,10 +1278,10 @@
     if (options && options.satelliteName && currentNoradIds.length === 1) {
       currentNoradIdToName[currentNoradIds[0]] = options.satelliteName;
     }
-    currentNoradIdToFreq = (options && options.noradIdToFreq) || {};
     initialNoradIds = currentNoradIds.slice();
     initialNoradIdToName = Object.assign({}, currentNoradIdToName);
     showAllActive = false;
+    syncShowAllButton();            // подсветка «ВСЕ» с прошлого входа не остаётся
 
     if (currentNoradIds.length === 1) {
       focusedNoradId = currentNoradIds[0];
@@ -1353,6 +1362,7 @@
     focusedNoradId = null;
     renderingStarted = false;
     showAllActive = false;
+    syncShowAllButton();
     calibState = 'calibrating';
     selectedCalibTarget = null;
     updateCalibCrosshair();

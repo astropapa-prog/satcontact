@@ -247,7 +247,7 @@
       for (var j = 0; j < count; j++) {
         floats.push(pts[j].az, pts[j].el);
       }
-      orbitSegments.push({ noradId: ids[i], offset: offset, count: count, colorIdx: i });
+      orbitSegments.push({ noradId: ids[i], offset: offset, count: count });
       offset += count;
     }
 
@@ -297,10 +297,37 @@
   }
 
   /* ==========================================================================
+     Цвет спутника: место его номера в наборе AR (params.noradIds) → цвет палитры.
+     Один и тот же у метки и у линии — сколько бы спутников ни было над горизонтом и в каком бы
+     порядке ни пришли линии из Worker. Набор не передан — порядок меток, затем линий.
+     ========================================================================== */
+  function buildColorIndex(params) {
+    var index = {};
+    var n = 0;
+    var add = function (id) {
+      var key = String(id);
+      if (!Object.prototype.hasOwnProperty.call(index, key)) index[key] = n++;
+    };
+    if (Array.isArray(params.noradIds)) {
+      params.noradIds.forEach(add);
+    } else {
+      (params.satellites || []).forEach(function (s) { add(s.noradId); });
+      orbitSegments.forEach(function (seg) { add(seg.noradId); });
+    }
+    return index;
+  }
+
+  /** Цвет спутника по номеру или null, если спутника в наборе нет (его линию не рисуем). */
+  function paletteFor(colorIndex, noradId) {
+    var key = String(noradId);
+    if (!Object.prototype.hasOwnProperty.call(colorIndex, key)) return null;
+    return PALETTE[colorIndex[key] % PALETTE.length] || PALETTE[0];
+  }
+
+  /* ==========================================================================
      Рисование Canvas2D: маркер + подпись (без shadowBlur для glow)
      ========================================================================== */
-  function drawMarker(x, y, sat, colorIdx, isFocused, freqMhz) {
-    var pal = PALETTE[colorIdx % PALETTE.length] || PALETTE[0];
+  function drawMarker(x, y, sat, pal, isFocused) {
     var sz = isFocused ? MARKER_SIZE + 4 : MARKER_SIZE;
 
     drawSatelliteIcon(x, y, sz, pal.marker, 'rgba(255,255,255,0.7)');
@@ -357,7 +384,7 @@
   /* ==========================================================================
      WebGL: отрисовка орбитных линий
      ========================================================================== */
-  function drawGLOrbits(params, focalPx) {
+  function drawGLOrbits(params, focalPx, colorIndex) {
     if (!gl || !glProgram) return;
 
     var om = params.orientationMatrix;
@@ -394,7 +421,8 @@
       var seg = orbitSegments[i];
       if (isFocusMode && seg.noradId !== focusedId) continue;
 
-      var pal = PALETTE[seg.colorIdx % PALETTE.length] || PALETTE[0];
+      var pal = paletteFor(colorIndex, seg.noradId);
+      if (!pal) continue;           // линия спутника, которого уже нет в наборе (до прихода новых линий)
       var rgb = parseColor(pal.orbit);
 
       gl.lineWidth(1);
@@ -427,7 +455,7 @@
   /* ==========================================================================
      Canvas2D overlay: маркеры + подписи
      ========================================================================== */
-  function drawOverlay(params, focalPx) {
+  function drawOverlay(params, focalPx, colorIndex) {
     if (!ctx) return;
     ctx.clearRect(0, 0, width, height);
 
@@ -435,7 +463,6 @@
     var om = params.orientationMatrix;
     var focusedId = params.focusedId;
     var isFocusMode = params.mode === 'focus' && focusedId;
-    var freqMap = params.noradIdToFreq || {};
     var hasMatrix = isOrientationMatrixValid(om);
 
     if (!hasMatrix) return;
@@ -448,8 +475,9 @@
       var ids = Object.keys(allTrajs);
       for (var t = 0; t < ids.length; t++) {
         if (isFocusMode && ids[t] !== focusedId) continue;
-        var pal = PALETTE[t % PALETTE.length] || PALETTE[0];
-        drawOrbitLineFallback(allTrajs[ids[t]], om, focalPx, pal.orbit);
+        var linePal = paletteFor(colorIndex, ids[t]);
+        if (!linePal) continue;
+        drawOrbitLineFallback(allTrajs[ids[t]], om, focalPx, linePal.orbit);
       }
     }
 
@@ -460,7 +488,7 @@
       var sp = projectReal3D(sat.azimuth, sat.elevation, om, focalPx, width, height);
       if (sp.visible) {
         var isFocused = (sat.noradId === focusedId);
-        drawMarker(sp.x, sp.y, sat, i, isFocused, freqMap[sat.noradId]);
+        drawMarker(sp.x, sp.y, sat, paletteFor(colorIndex, sat.noradId) || PALETTE[0], isFocused);
         lastMarkerPositions.push({ noradId: sat.noradId, x: sp.x, y: sp.y });
       }
     }
@@ -543,10 +571,11 @@
     if (!(focalPx > 0) || !isFinite(focalPx)) return;
     lastFocalPx = focalPx;
 
+    var colorIndex = buildColorIndex(params);
     if (webglAvailable) {
-      drawGLOrbits(params, focalPx);
+      drawGLOrbits(params, focalPx, colorIndex);
     }
-    drawOverlay(params, focalPx);
+    drawOverlay(params, focalPx, colorIndex);
   }
 
   function clear() {
@@ -570,6 +599,10 @@
     updateTrajectories: updateTrajectories,
     computeAimingAngularErrorDeg: computeAimingAngularErrorDeg,
     // только для чтения: размер холста и фокус последнего кадра (px холста)
-    getView: function () { return { width: width, height: height, focalPx: lastFocalPx }; }
+    getView: function () { return { width: width, height: height, focalPx: lastFocalPx }; },
+    // только для чтения: метки последнего кадра — [{ noradId, x, y }] в px холста
+    getMarkers: function () {
+      return lastMarkerPositions.map(function (m) { return { noradId: m.noradId, x: m.x, y: m.y }; });
+    }
   };
 })();
