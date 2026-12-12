@@ -634,8 +634,43 @@
     }
   }
 
+  /* ====== Ориентир для калибровки AR: карта модуля 2 поверх открытого AR ======
+     AR при этом не закрывается — камера, датчики и место работают дальше, экран AR остаётся под картой.
+     Карта открывается в режиме ориентира (map.js): без спутников, с долгим касанием и панелью «Принять». */
+  var landmarkPicker = null;          // { onClose } — карта ориентира открыта
+
+  /** opts от ar.js: { mode: 'pick' | 'steer', landmark, assess, heading, place, onClose(result) } */
+  function openLandmarkPicker(opts) {
+    if (!mapView || !arView || arView.hidden || landmarkPicker) return false;
+    if (typeof window.initMap !== 'function') return false;
+    landmarkPicker = { onClose: opts && opts.onClose };
+    hideMapFreqRibbon();
+    mapView.classList.add('map-view--landmark');
+    mapView.hidden = false;
+    if (mapTitle) mapTitle.textContent = (opts && opts.mode === 'steer') ? 'Подруливание по карте' : 'Ориентир для калибровки';
+    window.initMap({ landmark: Object.assign({}, opts, { onClose: finishLandmarkPicker }) });
+    return true;
+  }
+
+  /** Карта ориентира закрывается («Принять», «Отмена», «Назад»): результат уходит в AR (null — отмена). */
+  function finishLandmarkPicker(result) {
+    if (!landmarkPicker) return;
+    var done = landmarkPicker.onClose;
+    landmarkPicker = null;
+    try {
+      if (typeof window.cleanupMap === 'function') window.cleanupMap();
+    } finally {
+      // и если снятие карты споткнулось, экран AR возвращается, а ответ уходит в AR
+      mapView.hidden = true;
+      mapView.classList.remove('map-view--landmark');
+      hideMapFreqRibbon();
+      if (typeof done === 'function') done(result || null);
+    }
+  }
+
   function closeArView() {
     if (!arView || !header || !main) return;
+    if (landmarkPicker) finishLandmarkPicker(null);   // карта ориентира поверх AR закрывается вместе с ним
     arView.hidden = true;
     header.classList.remove('hidden');
     main.classList.remove('hidden');
@@ -690,7 +725,11 @@
    */
   function bindMapButtons() {
     if (mapBack) {
-      mapBack.addEventListener('click', () => closeMapView());
+      // «Назад» на карте ориентира — отмена выбора и возврат в AR
+      mapBack.addEventListener('click', () => {
+        if (landmarkPicker) finishLandmarkPicker(null);
+        else closeMapView();
+      });
     }
   }
 
@@ -1086,6 +1125,7 @@
 
   window.closeArView = closeArView;
   window.closeNewsView = closeNewsView;
+  window.openLandmarkPicker = openLandmarkPicker;
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init);

@@ -957,6 +957,149 @@ body {
 }
 
 
+/* ---------- Карта в режиме ориентира: открыта поверх AR (z-index AR — 300) для калибровки «по карте» ---------- */
+.map-view.map-view--landmark {
+  z-index: 400;
+}
+
+/* спутников в этом режиме нет: «ВСЕ», «к спутнику», элевация и строки азимута и дистанции спутника не нужны */
+.map-view--landmark .map-view__all,
+.map-view--landmark #mapToSatBtn,
+.map-view--landmark .map-view__elevation-float,
+.map-view--landmark .map-view__hud-row:not(.map-view__hud-row--gps-status):not(.map-view__hud-row--manual) {
+  display: none !important;
+}
+
+.map-landmark {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  z-index: 16;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: calc(100% - 64px);
+  overflow-y: auto;
+  padding: 10px 12px;
+  background: rgba(33, 45, 59, 0.95);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow);
+  font-size: 0.8125rem;
+  line-height: 1.35;
+  color: var(--text-primary);
+}
+
+.map-landmark[hidden],
+.map-landmark > [hidden] {
+  display: none !important;
+}
+
+.map-landmark p {
+  margin: 0;
+}
+
+.map-landmark__hint {
+  color: var(--text-secondary);
+}
+
+.map-landmark__info {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: #ffb74d;
+}
+
+.map-landmark__place {
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+}
+
+.map-landmark__warn {
+  color: #ffd54f;
+}
+
+.map-landmark__steer,
+.map-landmark__actions,
+.map-landmark__number {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.map-landmark__rot {
+  flex: 1;
+  padding: 8px 0;
+  font-size: 0.875rem;
+  font-family: var(--font-sans);
+  color: var(--text-primary);
+  background: rgba(28, 36, 45, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.map-landmark__accept,
+.map-landmark__cancel {
+  flex: 1;
+  padding: 9px 12px;
+  font-size: 0.875rem;
+  font-family: var(--font-sans);
+  font-weight: 600;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.map-landmark__accept {
+  color: var(--text-primary);
+  background: var(--accent);
+  border: 1px solid var(--accent);
+}
+
+.map-landmark__accept:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.map-landmark__cancel {
+  color: var(--text-primary);
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+}
+
+.map-landmark__number {
+  flex-wrap: wrap;
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+}
+
+.map-landmark__az-input {
+  width: 72px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(28, 36, 45, 0.9);
+  color: var(--text-primary);
+  font-size: 0.8125rem;
+  font-family: var(--font-mono);
+}
+
+.map-landmark__az-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.map-landmark__az-btn {
+  padding: 5px 12px;
+  font-size: 0.75rem;
+  font-family: var(--font-sans);
+  color: var(--text-primary);
+  background: transparent;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
 /* HUD-панель телеметрии */
 .map-view__hud {
   flex-shrink: 0;
@@ -1023,6 +1166,17 @@ body {
   color: var(--text-secondary);
   font-size: 0.75rem;
   white-space: nowrap;
+}
+
+/* Источник и точность места в строке GPS AR: «GPS ±5 м», «сеть ±5 км» */
+.gps-status__src {
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.gps-status__src:empty {
+  display: none;
 }
 
 .gps-status__net-btn {
@@ -1351,6 +1505,38 @@ body {
   transform: translateX(-0.5px);
 }
 
+/* --- Ориентир на местности: оранжевый прицел с длинной вертикальной чертой — по ней совмещают предмет
+   по горизонтали (для калибровки важен только азимут, высота прицела роли не играет) --- */
+.ar-view__calib-crosshair--landmark {
+  width: 36px;
+  height: 36px;
+  transform: translate(-50%, -50%);
+  border: 2px solid rgba(255, 145, 0, 0.95);
+  background: radial-gradient(circle at center, rgba(255, 145, 0, 0.95) 1.5px, transparent 1.5px);
+  filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.8));
+}
+
+.ar-view__calib-crosshair--landmark::before,
+.ar-view__calib-crosshair--landmark::after {
+  background: rgba(255, 145, 0, 0.9);
+}
+
+.ar-view__calib-crosshair--landmark::before {
+  left: 50%;
+  top: -90px;
+  bottom: -90px;
+  width: 1.5px;
+  transform: translateX(-0.75px);
+}
+
+.ar-view__calib-crosshair--landmark::after {
+  top: 50%;
+  left: -14px;
+  right: -14px;
+  height: 1.5px;
+  transform: translateY(-0.75px);
+}
+
 /* ---------- Калибровочная панель ---------- */
 .ar-view__calib-panel {
   position: absolute;
@@ -1430,6 +1616,55 @@ body {
 }
 
 .ar-view__calib-panel-note[hidden] {
+  display: none !important;
+}
+
+/* --- Ориентир «по карте»: строка о нём и кнопки «Изменить на карте», «Подрулить по карте» --- */
+.ar-view__calib-landmark {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.ar-view__calib-landmark[hidden] {
+  display: none !important;
+}
+
+.ar-view__calib-landmark-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.ar-view__calib-small-btn {
+  padding: 6px 12px;
+  font-size: 0.8125rem;
+  font-family: var(--font-sans);
+  color: rgba(255, 255, 255, 0.9);
+  background: rgba(0, 0, 0, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.ar-view__calib-small-btn:hover,
+.ar-view__calib-small-btn:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+/* --- Живая разность до «Зафиксировать»: азимут цели − курс камеры --- */
+.ar-view__calib-delta {
+  margin: 0;
+  font-size: 0.875rem;
+  font-family: var(--font-mono);
+  color: #fff;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+}
+
+.ar-view__calib-delta[hidden] {
   display: none !important;
 }
 

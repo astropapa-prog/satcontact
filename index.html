@@ -120,6 +120,29 @@
           </div>
           <p class="map-settings__hint">Снимки сохраняются на этом устройстве по мере просмотра и потом видны без сети.</p>
         </div>
+        <!-- Ориентир для калибровки AR: карта открыта поверх AR (app.js, openLandmarkPicker; map.js — режим ориентира) -->
+        <div class="map-landmark" id="mapLandmarkPanel" hidden>
+          <p class="map-landmark__hint" id="mapLandmarkHint"></p>
+          <p class="map-landmark__info" id="mapLandmarkInfo" hidden></p>
+          <p class="map-landmark__place" id="mapLandmarkPlace"></p>
+          <p class="map-landmark__warn" id="mapLandmarkWarn" hidden></p>
+          <div class="map-landmark__steer" id="mapLandmarkSteer" hidden>
+            <button type="button" class="map-landmark__rot" data-steer="-5">−5°</button>
+            <button type="button" class="map-landmark__rot" data-steer="-1">−1°</button>
+            <button type="button" class="map-landmark__rot" data-steer="1">+1°</button>
+            <button type="button" class="map-landmark__rot" data-steer="5">+5°</button>
+          </div>
+          <div class="map-landmark__actions">
+            <button type="button" class="map-landmark__accept" id="mapLandmarkAccept" disabled>Принять</button>
+            <button type="button" class="map-landmark__cancel" id="mapLandmarkCancel">Отмена</button>
+          </div>
+          <div class="map-landmark__number" id="mapLandmarkNumber">
+            <label class="map-landmark__number-label" for="mapLandmarkAzInput">или азимут ориентира числом:</label>
+            <input type="text" id="mapLandmarkAzInput" class="map-landmark__az-input" inputmode="decimal" placeholder="0–360" autocomplete="off" spellcheck="false">
+            <span>°</span>
+            <button type="button" id="mapLandmarkAzBtn" class="map-landmark__az-btn">Принять</button>
+          </div>
+        </div>
       </div>
       <div id="mapFreqRibbon" class="map-view__freq-ribbon"></div>
       <div class="map-view__hud" id="mapHud">
@@ -164,14 +187,24 @@
       <div id="arCalibCrosshair" class="ar-view__calib-crosshair"></div>
 
       <!-- Калибровочная панель. Цели калибровки — кнопки одного ряда с data-calib-target (ключ в ar.js, CALIB_TARGETS);
-           новый способ калибровки — ещё одна кнопка этого ряда. -->
+           новый способ калибровки — ещё одна кнопка этого ряда. «Карта» открывает выбор ориентира на карте модуля 2. -->
       <div id="arCalibPanel" class="ar-view__calib-panel" hidden>
-        <p class="ar-view__calib-panel-text">Выберите небесное тело</p>
+        <p class="ar-view__calib-panel-text">Калибровка: на что навести прицел?</p>
         <div class="ar-view__calib-targets">
           <button type="button" id="arCalibSun" class="ar-view__calib-target" data-calib-target="sun">&#9728;&#65039; Солнце</button>
           <button type="button" id="arCalibMoon" class="ar-view__calib-target" data-calib-target="moon">&#127769; Луна</button>
+          <button type="button" id="arCalibLandmark" class="ar-view__calib-target" data-calib-target="landmark">&#128506;&#65039; Карта</button>
         </div>
-        <p id="arCalibNoTargets" class="ar-view__calib-panel-warn" hidden>Солнце и Луна сейчас под горизонтом. Дождитесь восхода.</p>
+        <div id="arCalibLandmarkRow" class="ar-view__calib-landmark" hidden>
+          <p id="arCalibLandmarkInfo" class="ar-view__calib-panel-note"></p>
+          <p id="arCalibLandmarkWarn" class="ar-view__calib-panel-warn" hidden></p>
+          <div class="ar-view__calib-landmark-actions">
+            <button type="button" id="arCalibLandmarkEdit" class="ar-view__calib-small-btn">Изменить на карте</button>
+            <button type="button" id="arCalibLandmarkSteer" class="ar-view__calib-small-btn">Подрулить по карте</button>
+          </div>
+        </div>
+        <p id="arCalibNoTargets" class="ar-view__calib-panel-warn" hidden>Солнце и Луна сейчас под горизонтом. Калибруйте по ориентиру — кнопка «Карта».</p>
+        <p id="arCalibDelta" class="ar-view__calib-delta" hidden></p>
         <p id="arCalibSensorStatus" class="ar-view__calib-sensor-status">Ожидание GPS&#8230;</p>
         <p id="arCalibFeedNote" class="ar-view__calib-panel-note" hidden>Компас не отвечает — направление держит гироскоп. Если метки уплывут, откалибруйте заново.</p>
         <div class="ar-view__calib-actions">
@@ -188,6 +221,7 @@
         <div class="gps-status gps-status--ar" id="arGpsStatusRow">
           <span class="gps-status__indicator" id="arGpsIndicator">🔴 ВЫКЛ</span>
           <span class="gps-status__coords" id="arGpsCoords">НЕТ ДАННЫХ</span>
+          <span class="gps-status__src" id="arGpsSrc"></span>
           <span class="gps-status__age" id="arGpsAge"></span>
           <button type="button" class="gps-status__net-btn" id="arGpsNetBtn">↻ Сеть</button>
         </div>
