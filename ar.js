@@ -13,8 +13,9 @@
   const AUDIO_MIN_HZ = 20;
   const AUDIO_MAX_HZ = 900;
   const AUDIO_MAX_OFFSET_DEG = 90;
-  const DEFAULT_FOV_H = 60;
-  const DEFAULT_FOV_V = 45;
+  // Угол обзора камеры по длинной стороне кадра, пока настоящий неизвестен: середина между камерами
+  // с фокусом 24 и 28 мм в пересчёте (71,6° и 63,4°). Фокус в пикселях считает ar-render.js (computeFocalPx).
+  const DEFAULT_FOV_LONG_DEG = 67.5;
   const CELESTIAL_ELEVATION_THRESHOLD = 1;
   const CELESTIAL_AVAILABILITY_INTERVAL_MS = 10000;
 
@@ -42,8 +43,6 @@
   let currentNoradIdToFreq = {};
   let showAllActive = false;
   let cameraStream = null;
-  let fovH = DEFAULT_FOV_H;
-  let fovV = DEFAULT_FOV_V;
 
   /* ====== Сенсоры ====== */
   let sensorState = { alpha: 0, beta: 0, gamma: 0, absolute: false, timestamp: 0 };
@@ -397,7 +396,6 @@
       });
       elVideo.srcObject = cameraStream;
       await elVideo.play();
-      detectFov();
     } catch (e) {
       console.error('ar.js: camera error', e);
       showFallback();
@@ -410,16 +408,6 @@
       cameraStream = null;
     }
     if (elVideo) elVideo.srcObject = null;
-  }
-
-  function detectFov() {
-    if (!cameraStream) return;
-    try {
-      var track = cameraStream.getVideoTracks()[0];
-      if (track && track.getCapabilities) {
-        /* Not all browsers expose FOV, but getSettings may have width/height */
-      }
-    } catch (_) { /* use defaults */ }
   }
 
   /* ==========================================================================
@@ -881,8 +869,10 @@
         orientationMatrix: orientationMatrix,
         mode: state,
         focusedId: focusedNoradId,
-        fovH: fovH,
-        fovV: fovV,
+        // камера: угол обзора по длинной стороне кадра и размер кадра потока сейчас (0 — ещё неизвестен)
+        fovLongDeg: DEFAULT_FOV_LONG_DEG,
+        streamWidth: elVideo ? elVideo.videoWidth : 0,
+        streamHeight: elVideo ? elVideo.videoHeight : 0,
         noradIdToFreq: currentNoradIdToFreq
       });
     }
@@ -1275,6 +1265,13 @@
     getFocusedId: function () { return focusedNoradId; },
     setFocus: setFocus,
     getSensorState: function () { return sensorState; },
-    getFov: function () { return { h: fovH, v: fovV }; }
+    // только для чтения: модель камеры — угол обзора по длинной стороне кадра и размер кадра потока
+    getCamera: function () {
+      return {
+        fovLongDeg: DEFAULT_FOV_LONG_DEG,
+        streamWidth: elVideo ? elVideo.videoWidth : 0,
+        streamHeight: elVideo ? elVideo.videoHeight : 0
+      };
+    }
   };
 })();

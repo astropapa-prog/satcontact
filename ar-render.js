@@ -11,6 +11,7 @@
   var canvasGL, gl;
   var canvas2D, ctx;
   var width = 0, height = 0, dpr = 1;
+  var lastFocalPx = 0;              // фокус последнего нарисованного кадра, px холста
   var webglAvailable = false;
 
   /* ====== AR-палитра: неоновые цвета, alpha=1.0 для контраста на любом фоне ====== */
@@ -50,7 +51,7 @@
   var VERT_SRC = [
     'attribute vec2 a_azEl;',
     'uniform mat3 u_orientation;',
-    'uniform vec2 u_focal;',
+    'uniform float u_focal;',
     'uniform vec2 u_resolution;',
     'uniform vec2 u_pixelOffset;',
     'varying float v_behind;',
@@ -68,8 +69,9 @@
     '    gl_Position = vec4(2.0, 2.0, 0.0, 1.0);',
     '    return;',
     '  }',
-    '  float ndcX = (cam.x / cz) * u_focal.x / (u_resolution.x * 0.5);',
-    '  float ndcY = (cam.y / cz) * u_focal.y / (u_resolution.y * 0.5);',
+    '  /* один фокус на обе оси — тот же, что в projectReal3D: метки и линии не расходятся */',
+    '  float ndcX = (cam.x / cz) * u_focal / (u_resolution.x * 0.5);',
+    '  float ndcY = (cam.y / cz) * u_focal / (u_resolution.y * 0.5);',
     '  gl_Position = vec4(ndcX + u_pixelOffset.x / u_resolution.x * 2.0,',
     '                     ndcY + u_pixelOffset.y / u_resolution.y * 2.0, 0.0, 1.0);',
     '}'
@@ -151,9 +153,25 @@
   }
 
   /* ==========================================================================
+     Камера: один фокус в пикселях холста на обе оси (квадратный пиксель)
+     ========================================================================== */
+  /**
+   * Фокус камеры в пикселях холста.
+   * fovLongDeg — угол обзора камеры по длинной стороне кадра видеопотока.
+   * Видео растянуто на холст с обрезкой (object-fit: cover): масштаб s — больший из двух отношений сторон,
+   * длинная сторона потока на экране — её размер, умноженный на s (часть кадра может уйти за край холста).
+   * Размер потока ещё неизвестен (0) — кадр считается совпадающим с холстом.
+   */
+  function computeFocalPx(viewW, viewH, streamW, streamH, fovLongDeg) {
+    if (!(streamW > 0 && streamH > 0)) { streamW = viewW; streamH = viewH; }
+    var s = Math.max(viewW / streamW, viewH / streamH);
+    return (Math.max(streamW, streamH) * s / 2) / Math.tan((fovLongDeg / 2) * DEG);
+  }
+
+  /* ==========================================================================
      Проекция Real 3D (JS — для Canvas2D маркеров + WebGL fallback)
      ========================================================================== */
-  function projectReal3D(satAz, satEl, orientationMatrix, fovH, fovV, w, h) {
+  function projectReal3D(satAz, satEl, orientationMatrix, focalPx, w, h) {
     var azR = satAz * DEG;
     var elR = satEl * DEG;
     var cosEl = Math.cos(elR);
@@ -171,10 +189,8 @@
     var cz = -dz;
     if (cz <= 0.01) return { x: 0, y: 0, visible: false };
 
-    var focalX = (w / 2) / Math.tan((fovH / 2) * DEG);
-    var focalY = (h / 2) / Math.tan((fovV / 2) * DEG);
-    var x = w / 2 + (dx / cz) * focalX;
-    var y = h / 2 - (dy / cz) * focalY;
+    var x = w / 2 + (dx / cz) * focalPx;
+    var y = h / 2 - (dy / cz) * focalPx;
     var visible = x > -100 && x < w + 100 && y > -100 && y < h + 100;
     return { x: x, y: y, visible: visible };
   }
@@ -316,7 +332,7 @@
   /* ==========================================================================
      Canvas2D fallback: orbit lines (when WebGL unavailable)
      ========================================================================== */
-  function drawOrbitLineFallback(points, orientationMatrix, fovH, fovV, color) {
+  function drawOrbitLineFallback(points, orientationMatrix, focalPx, color) {
     if (!points || points.length < 2) return;
     ctx.save();
     ctx.strokeStyle = color;
@@ -328,7 +344,7 @@
     ctx.beginPath();
     var started = false;
     for (var i = 0; i < points.length; i++) {
-      var p = projectReal3D(points[i].az, points[i].el, orientationMatrix, fovH, fovV, width, height);
+      var p = projectReal3D(points[i].az, points[i].el, orientationMatrix, focalPx, width, height);
       if (!p.visible) { started = false; continue; }
       if (!started) { ctx.moveTo(p.x, p.y); started = true; }
       else ctx.lineTo(p.x, p.y);
@@ -341,7 +357,7 @@
   /* ==========================================================================
      WebGL: отрисовка орбитных линий
      ========================================================================== */
-  function drawGLOrbits(params) {
+  function drawGLOrbits(params, focalPx) {
     if (!gl || !glProgram) return;
 
     var om = params.orientationMatrix;
@@ -359,9 +375,7 @@
       om[6], om[7], om[8]
     ]));
 
-    var focalX = (width / 2) / Math.tan((params.fovH / 2) * DEG);
-    var focalY = (height / 2) / Math.tan((params.fovV / 2) * DEG);
-    gl.uniform2f(uFocal, focalX, focalY);
+    gl.uniform1f(uFocal, focalPx);
     gl.uniform2f(uResolution, width, height);
 
     gl.bindBuffer(gl.ARRAY_BUFFER, glVBO);
@@ -413,14 +427,12 @@
   /* ==========================================================================
      Canvas2D overlay: маркеры + подписи
      ========================================================================== */
-  function drawOverlay(params) {
+  function drawOverlay(params, focalPx) {
     if (!ctx) return;
     ctx.clearRect(0, 0, width, height);
 
     var sats = params.satellites || [];
     var om = params.orientationMatrix;
-    var fw = params.fovH;
-    var fv = params.fovV;
     var focusedId = params.focusedId;
     var isFocusMode = params.mode === 'focus' && focusedId;
     var freqMap = params.noradIdToFreq || {};
@@ -437,7 +449,7 @@
       for (var t = 0; t < ids.length; t++) {
         if (isFocusMode && ids[t] !== focusedId) continue;
         var pal = PALETTE[t % PALETTE.length] || PALETTE[0];
-        drawOrbitLineFallback(allTrajs[ids[t]], om, fw, fv, pal.orbit);
+        drawOrbitLineFallback(allTrajs[ids[t]], om, focalPx, pal.orbit);
       }
     }
 
@@ -445,7 +457,7 @@
       var sat = sats[i];
       if (isFocusMode && sat.noradId !== focusedId) continue;
 
-      var sp = projectReal3D(sat.azimuth, sat.elevation, om, fw, fv, width, height);
+      var sp = projectReal3D(sat.azimuth, sat.elevation, om, focalPx, width, height);
       if (sp.visible) {
         var isFocused = (sat.noradId === focusedId);
         drawMarker(sp.x, sp.y, sat, i, isFocused, freqMap[sat.noradId]);
@@ -515,6 +527,7 @@
     window.removeEventListener('resize', onResize);
     lastMarkerPositions = [];
     orbitSegments = [];
+    lastFocalPx = 0;
     destroyGL();
     canvas2D = null;
     ctx = null;
@@ -524,10 +537,16 @@
   function draw(params) {
     if (!params) return;
 
+    // Фокус считается заново в каждом кадре — по нынешним размерам холста и видеопотока:
+    // смена размера окна или потока сразу попадает и в метки, и в линии.
+    var focalPx = computeFocalPx(width, height, params.streamWidth, params.streamHeight, params.fovLongDeg);
+    if (!(focalPx > 0) || !isFinite(focalPx)) return;
+    lastFocalPx = focalPx;
+
     if (webglAvailable) {
-      drawGLOrbits(params);
+      drawGLOrbits(params, focalPx);
     }
-    drawOverlay(params);
+    drawOverlay(params, focalPx);
   }
 
   function clear() {
@@ -549,6 +568,8 @@
     clear: clear,
     hitTest: hitTest,
     updateTrajectories: updateTrajectories,
-    computeAimingAngularErrorDeg: computeAimingAngularErrorDeg
+    computeAimingAngularErrorDeg: computeAimingAngularErrorDeg,
+    // только для чтения: размер холста и фокус последнего кадра (px холста)
+    getView: function () { return { width: width, height: height, focalPx: lastFocalPx }; }
   };
 })();
