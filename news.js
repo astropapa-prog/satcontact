@@ -550,7 +550,8 @@
     try {
       const res = await fetch(PUBLIC_URL + '/messages/' + name);
       if (!res.ok) return null;
-      const msg = await res.json();
+      const msg = normalizeMessage(await res.json());
+      if (!msg) return null;
       msg._filename = filename;
       msg._name = name;
       return msg;
@@ -682,8 +683,7 @@
   }
 
   function relativeTime(ts) {
-    ts = Number(ts); // время из сообщения может оказаться не числом
-    if (!ts) return '';
+    if (typeof ts !== 'number' || !isFinite(ts) || !ts) return '';
     const now = Date.now();
     const diff = now - ts;
     if (diff < 60000) return 'только что';
@@ -706,8 +706,7 @@
   }
 
   function formatFileSize(bytes) {
-    bytes = Number(bytes); // размер из сообщения может оказаться не числом
-    if (!isFinite(bytes) || bytes <= 0) return '0 Б';
+    if (typeof bytes !== 'number' || !isFinite(bytes) || bytes <= 0) return '0 Б';
     if (bytes < 1024) return bytes + ' Б';
     if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' КБ';
     return (bytes / (1024 * 1024)).toFixed(1) + ' МБ';
@@ -717,8 +716,9 @@
   // не может закрыть атрибут или тег и добавить свой. Кавычки экранируются тоже: значения из сообщений
   // чата стоят и в атрибутах (data-*, src, href, alt, download).
   function escapeHtml(str) {
+    str = asText(str); // не строка и не число — пусто: приведение объекта к строке может сорваться
     if (!str) return '';
-    return String(str)
+    return str
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
@@ -745,6 +745,48 @@
     if (typeof path !== 'string' || !/^media\/[A-Za-z0-9._-]+$/.test(path)) return '';
     if (/^media\/\.+$/.test(path)) return '';
     return PUBLIC_URL + '/' + path;
+  }
+
+  // Сообщение из бакета — чужие данные: записать туда может любой. Поля приводятся к ожидаемому виду,
+  // остальное отбрасывается: поле не того вида (число, список, объект вместо строки) не обрывает ленту,
+  // а файл с негодным путём у сообщения не числится. Не объект — не сообщение (null).
+  function normalizeMessage(raw) {
+    var objectOf = function (v) { return (v && typeof v === 'object' && !Array.isArray(v)) ? v : null; };
+    var numberOf = function (v) { return (typeof v === 'number' && isFinite(v)) ? v : 0; };
+    var filesOf = function (list, withType) {
+      var out = [];
+      if (!Array.isArray(list)) return out;
+      list.forEach(function (item) {
+        var f = objectOf(item);
+        if (!f || !mediaUrl(f.path)) return;
+        var size = numberOf(f.size);
+        out.push(withType
+          ? { type: f.type === 'video' ? 'video' : 'image', name: asText(f.name), path: f.path, size: size }
+          : { name: asText(f.name), path: f.path, size: size });
+      });
+      return out;
+    };
+    var msg = objectOf(raw);
+    if (!msg) return null;
+    var reply = objectOf(msg.reply_to);
+    var priv = objectOf(msg.private);
+    return {
+      v: numberOf(msg.v) || 1,
+      author: asText(msg.author),
+      author_hash: asText(msg.author_hash),
+      text: asText(msg.text),
+      media: filesOf(msg.media, true),
+      attachments: filesOf(msg.attachments, false),
+      ts: numberOf(msg.ts),
+      edited_at: numberOf(msg.edited_at) || null,
+      reply_to: reply ? {
+        hash: asText(reply.hash),
+        author: asText(reply.author),
+        text: asText(reply.text),
+        filename: asText(reply.filename)
+      } : null,
+      private: priv ? { to_hash: asText(priv.to_hash), to_author: asText(priv.to_author) } : null
+    };
   }
 
   function scrollToBottom() {
@@ -896,10 +938,13 @@
     const text = (els.textInput ? els.textInput.value.trim() : '');
     if (!text && !pendingMedia && !pendingAttach) return;
 
-    // Ответ и адресат берутся один раз, до загрузки файла: если ответ снимут, пока файл грузится,
-    // личное сообщение не станет публичным
+    // Ответ, адресат и файл берутся один раз, до загрузки файла. Пока файл грузится, их могут снять
+    // (крестик, сворачивание чата, выход из новостей): сообщение уходит таким, каким его отправили, —
+    // личное не становится публичным, а отправка не срывается на полпути.
     const reply = pendingReply;
     const isDm = !!(reply && reply.isDm);
+    const media = pendingMedia;
+    const attach = pendingAttach;
 
     if (els.sendBtn) els.sendBtn.disabled = true;
     const ts = Date.now();
@@ -909,13 +954,13 @@
       const attachArr = [];
 
       // Upload media
-      if (pendingMedia) {
-        let blob = pendingMedia.file;
-        let fileName = sanitizeFilename(pendingMedia.file.name);
-        const mediaType = pendingMedia.type;
+      if (media) {
+        let blob = media.file;
+        let fileName = sanitizeFilename(media.file.name);
+        const mediaType = media.type;
 
         if (mediaType === 'image') {
-          blob = await compressImage(pendingMedia.file);
+          blob = await compressImage(media.file);
           const ext = '.jpg';
           fileName = fileName.replace(/\.[^.]+$/, '') + ext;
         }
@@ -936,19 +981,19 @@
       }
 
       // Upload attachment
-      if (pendingAttach) {
-        const fileName = sanitizeFilename(pendingAttach.file.name);
+      if (attach) {
+        const fileName = sanitizeFilename(attach.file.name);
         const attachKey = 'media/' + ts + '-' + userHash + '-' + fileName;
         await chatClient.fetch(S3_ENDPOINT + '/' + CHAT_BUCKET + '/' + attachKey, {
           method: 'PUT',
-          headers: { 'Content-Type': pendingAttach.file.type || 'application/octet-stream', 'Cache-Control': 'public, max-age=3600' },
-          body: pendingAttach.file
+          headers: { 'Content-Type': attach.file.type || 'application/octet-stream', 'Cache-Control': 'public, max-age=3600' },
+          body: attach.file
         });
 
         attachArr.push({
           name: fileName,
           path: attachKey,
-          size: pendingAttach.file.size
+          size: attach.file.size
         });
       }
 
