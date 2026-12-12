@@ -220,10 +220,16 @@
     els.chatSection.classList.add('news-view__chat--collapsed');
     if (els.chatArrow) els.chatArrow.textContent = '\u25B8';
     if (els.chatFilters) els.chatFilters.hidden = true;
-    if (els.replyPreview) els.replyPreview.hidden = true;
-    if (els.preview) els.preview.hidden = true;
+    clearPendingOnCollapse();
     stopPolling();
     stopInactivityTimer();
+  }
+
+  // Свёрнутый чат прячет превью ответа и файла — значит, сбрасываются и сами выбранный ответ, адресат и
+  // приложенный файл: иначе следующее сообщение ушло бы ответом, личным или с файлом, которых уже не видно
+  function clearPendingOnCollapse() {
+    clearPending();
+    updateSendBtnState();
   }
 
   function toggleBoard() {
@@ -243,10 +249,7 @@
     var isCollapsed = els.chatSection.classList.toggle('news-view__chat--collapsed');
     if (els.chatArrow) els.chatArrow.textContent = isCollapsed ? '\u25B8' : '\u25BE';
     if (els.chatFilters) els.chatFilters.hidden = isCollapsed || !userHash;
-    if (isCollapsed) {
-      if (els.replyPreview) els.replyPreview.hidden = true;
-      if (els.preview) els.preview.hidden = true;
-    }
+    if (isCollapsed) clearPendingOnCollapse();
 
     if (!isCollapsed) {
       collapseBoard();
@@ -331,6 +334,7 @@
   }
 
   function hashToColor(hash) {
+    if (!isHexHash(hash)) return 'var(--accent)'; // хеша нет или он не хеш — цвет по умолчанию
     var h = parseInt(hash.substring(0, 3), 16) % 360;
     var s = 40 + (parseInt(hash.substring(3, 5), 16) % 40);
     var l = 55 + (parseInt(hash.substring(5, 7), 16) % 20);
@@ -586,49 +590,56 @@
     div.className = 'news-msg' + (isOwn ? ' news-msg--own' : '');
     div.dataset.filename = msg._filename || '';
 
+    // Сообщение из бакета — чужие данные: записать туда может любой. Каждое значение идёт в разметку
+    // только через escapeHtml (и в текст, и в атрибут), адрес файла — только через mediaUrl.
+    const msgText = asText(msg.text);
     let html = '';
 
     // Header: author + time
     html += '<div class="news-msg__header">';
-    var blockieSrc = msg.author_hash ? createBlockie(msg.author_hash, 32) : '';
+    var blockieSrc = isHexHash(msg.author_hash) ? createBlockie(msg.author_hash, 32) : '';
     if (blockieSrc) {
-      html += '<img class="news-msg__avatar" src="' + blockieSrc + '" width="24" height="24" alt="">';
+      html += '<img class="news-msg__avatar" src="' + escapeHtml(blockieSrc) + '" width="24" height="24" alt="">';
     }
-    var authorColor = msg.author_hash ? hashToColor(msg.author_hash) : 'var(--accent)';
-    html += '<span class="news-msg__author" style="color:' + authorColor + '">' + escapeHtml(msg.author || '???') + '</span>';
-    html += '<span class="news-msg__time">' + relativeTime(msg.ts) + '</span>';
+    var authorColor = hashToColor(msg.author_hash);
+    html += '<span class="news-msg__author" style="color:' + escapeHtml(authorColor) + '">' + escapeHtml(asText(msg.author) || '???') + '</span>';
+    html += '<span class="news-msg__time">' + escapeHtml(relativeTime(msg.ts)) + '</span>';
     html += '</div>';
 
-    if (msg.reply_to && msg.reply_to.author) {
-      var quoteColor = msg.reply_to.hash ? hashToColor(msg.reply_to.hash) : 'var(--accent)';
-      html += '<div class="news-msg__quote" style="border-left-color:' + quoteColor + '">';
-      html += '<span class="news-msg__quote-author" style="color:' + quoteColor + '">' + escapeHtml(msg.reply_to.author) + '</span>';
-      html += '<span class="news-msg__quote-text">' + escapeHtml(msg.reply_to.text || '') + '</span>';
+    var quote = (msg.reply_to && typeof msg.reply_to === 'object') ? msg.reply_to : null;
+    if (quote && asText(quote.author)) {
+      var quoteColor = hashToColor(quote.hash);
+      html += '<div class="news-msg__quote" style="border-left-color:' + escapeHtml(quoteColor) + '">';
+      html += '<span class="news-msg__quote-author" style="color:' + escapeHtml(quoteColor) + '">' + escapeHtml(asText(quote.author)) + '</span>';
+      html += '<span class="news-msg__quote-text">' + escapeHtml(asText(quote.text)) + '</span>';
       html += '</div>';
     }
 
     // Text
-    if (msg.text) {
-      html += '<div class="news-msg__text">' + escapeHtml(msg.text).replace(/\n/g, '<br>') + '</div>';
+    if (msgText) {
+      html += '<div class="news-msg__text">' + escapeHtml(msgText).replace(/\n/g, '<br>') + '</div>';
     }
 
-    // Media
-    if (msg.media && msg.media.length > 0) {
-      const m = msg.media[0];
+    // Media: файл с негодным путём не показывается, само сообщение остаётся
+    const m = Array.isArray(msg.media) ? msg.media[0] : null;
+    const mediaSrc = (m && typeof m === 'object') ? mediaUrl(m.path) : '';
+    if (mediaSrc) {
       html += '<div class="news-msg__media">';
       if (m.type === 'video') {
-        html += '<video src="' + escapeHtml(PUBLIC_URL + '/' + m.path) + '" controls preload="metadata" playsinline class="news-msg__video"></video>';
+        html += '<video src="' + escapeHtml(mediaSrc) + '" controls preload="metadata" playsinline class="news-msg__video"></video>';
       } else {
-        html += '<img src="' + escapeHtml(PUBLIC_URL + '/' + m.path) + '" alt="' + escapeHtml(m.name || '') + '" loading="lazy" class="news-msg__image">';
+        html += '<img src="' + escapeHtml(mediaSrc) + '" alt="' + escapeHtml(asText(m.name)) + '" loading="lazy" class="news-msg__image">';
       }
       html += '</div>';
     }
 
     // Attachments
-    if (msg.attachments && msg.attachments.length > 0) {
+    if (Array.isArray(msg.attachments)) {
       msg.attachments.forEach(a => {
+        const attachHref = (a && typeof a === 'object') ? mediaUrl(a.path) : '';
+        if (!attachHref) return;
         html += '<div class="news-msg__attachment">';
-        html += '<a href="' + escapeHtml(PUBLIC_URL + '/' + a.path) + '" download="' + escapeHtml(a.name) + '" class="news-msg__attachment-link">';
+        html += '<a href="' + escapeHtml(attachHref) + '" download="' + escapeHtml(a.name) + '" class="news-msg__attachment-link">';
         html += '\uD83D\uDCCE ' + escapeHtml(a.name) + ' <span class="news-msg__attachment-size">(' + formatFileSize(a.size) + ')</span>';
         html += '</a></div>';
       });
@@ -640,7 +651,7 @@
     }
 
     if (userHash) {
-      var snippetText = escapeHtml((msg.text || '').substring(0, 25));
+      var snippetText = escapeHtml(msgText.substring(0, 25));
       html += '<div class="news-msg__reply-actions">';
       html += '<button type="button" class="news-msg__reply-btn"'
         + ' data-filename="' + escapeHtml(msg._filename || '') + '"'
@@ -671,6 +682,7 @@
   }
 
   function relativeTime(ts) {
+    ts = Number(ts); // время из сообщения может оказаться не числом
     if (!ts) return '';
     const now = Date.now();
     const diff = now - ts;
@@ -694,17 +706,45 @@
   }
 
   function formatFileSize(bytes) {
-    if (!bytes || bytes < 0) return '0 Б';
+    bytes = Number(bytes); // размер из сообщения может оказаться не числом
+    if (!isFinite(bytes) || bytes <= 0) return '0 Б';
     if (bytes < 1024) return bytes + ' Б';
     if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' КБ';
     return (bytes / (1024 * 1024)).toFixed(1) + ' МБ';
   }
 
+  // Значение для вставки в разметку: в тексте и в атрибуте в двойных кавычках оно остаётся значением —
+  // не может закрыть атрибут или тег и добавить свой. Кавычки экранируются тоже: значения из сообщений
+  // чата стоят и в атрибутах (data-*, src, href, alt, download).
   function escapeHtml(str) {
     if (!str) return '';
-    const div = document.createElement('div');
-    div.textContent = str;
-    return div.innerHTML;
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  // Поле сообщения как текст: строка — как есть, число — его запись, всё остальное — пусто
+  function asText(value) {
+    if (typeof value === 'string') return value;
+    if (typeof value === 'number' && isFinite(value)) return String(value);
+    return '';
+  }
+
+  // Хеш автора — только шестнадцатеричные знаки (у настоящего хеша их 8)
+  function isHexHash(hash) {
+    return typeof hash === 'string' && /^[0-9a-fA-F]{7,16}$/.test(hash);
+  }
+
+  // Адрес файла сообщения. Годится только файл нашего бакета вида media/<имя>, где имя — из знаков,
+  // которые даёт sanitizeFilename (латиница, цифры, точка, подчёркивание, дефис). Схема, слэш, «..»
+  // вместо имени, ?, #, %, пробел — такого файла у сообщения нет: возвращается пустая строка.
+  function mediaUrl(path) {
+    if (typeof path !== 'string' || !/^media\/[A-Za-z0-9._-]+$/.test(path)) return '';
+    if (/^media\/\.+$/.test(path)) return '';
+    return PUBLIC_URL + '/' + path;
   }
 
   function scrollToBottom() {
@@ -1471,9 +1511,14 @@
   }
 
   function openFullscreenImage(src) {
+    // во весь экран — только картинка сообщения из нашего бакета; разметка строкой здесь не собирается
+    if (typeof src !== 'string' || src.indexOf(PUBLIC_URL + '/media/') !== 0) return;
     const overlay = document.createElement('div');
     overlay.className = 'news-view__fullscreen-overlay';
-    overlay.innerHTML = '<img src="' + escapeHtml(src) + '" class="news-view__fullscreen-img">';
+    const img = document.createElement('img');
+    img.className = 'news-view__fullscreen-img';
+    img.src = src;
+    overlay.appendChild(img);
     overlay.addEventListener('click', () => overlay.remove());
     document.body.appendChild(overlay);
   }
