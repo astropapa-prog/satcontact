@@ -484,6 +484,7 @@
       return;
     }
     wakeLockPending = true;
+    var session = arSession;
     Promise.resolve(request).then(function (sentinel) {
       wakeLockPending = false;
       if (!active) {
@@ -498,6 +499,8 @@
     }, function (e) {
       wakeLockPending = false;
       console.warn('ar.js: wake lock unavailable', e);
+      // отказ пришёл на запрос прошлого входа, а AR открыт заново: этот вход просит сам
+      if (active && session !== arSession) requestWakeLock();
     });
   }
 
@@ -602,6 +605,8 @@
       return 'Ожидание сенсоров…';
     }
     if (!cameraStream) return 'Ожидание камеры…';
+    // орбиты ещё грузятся: без них после «Зафиксировать» показывать нечего — ждём, пока загрузятся или не загрузятся
+    if (orbitsState === 'loading') return 'Загрузка данных об орбитах…';
     return '';
   }
 
@@ -1156,7 +1161,7 @@
     }
     syncShowAllButton();
 
-    var keepFocus =!showAllActive && focusedNoradId && currentNoradIds.indexOf(String(focusedNoradId)) !== -1;
+    var keepFocus = !showAllActive && focusedNoradId && currentNoradIds.indexOf(String(focusedNoradId)) !== -1;
     if (!keepFocus) setFocus(null);
     allTrajectories = {};
     prevPositions = {};
@@ -1282,6 +1287,8 @@
     initialNoradIdToName = Object.assign({}, currentNoradIdToName);
     showAllActive = false;
     syncShowAllButton();            // подсветка «ВСЕ» с прошлого входа не остаётся
+    syncTargetSelection();          // и выбор цели калибровки — тоже
+    if (elCrosshair) elCrosshair.classList.remove('visible');   // прицел фокуса появится с фокусом после калибровки
 
     if (currentNoradIds.length === 1) {
       focusedNoradId = currentNoradIds[0];
@@ -1327,9 +1334,13 @@
 
     slowLoopId = setInterval(slowLoop, SLOW_LOOP_MS);
 
-    updateCalibButtons();
-    clearCelestialAvailTimer();
-    celestialAvailTimerId = setInterval(updateCalibTargetsAvailability, CELESTIAL_AVAILABILITY_INTERVAL_MS);
+    // Пока шло ожидание (видео ещё запускалось), человек мог уже откалибровать: тогда панель скрыта и таймер
+    // доступности тел не нужен.
+    if (calibState === 'calibrating') {
+      updateCalibButtons();
+      clearCelestialAvailTimer();
+      celestialAvailTimerId = setInterval(updateCalibTargetsAvailability, CELESTIAL_AVAILABILITY_INTERVAL_MS);
+    }
 
     slowLoop();
   }
