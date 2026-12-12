@@ -167,6 +167,11 @@
     boardLoaded = false;
     chatLoaded = false;
     activeFilter = 'all';
+    // Подсветка кнопок фильтра — как сам фильтр. Иначе после возврата в модуль подсвечены «Личные»,
+    // а набранный там текст уходит публичным сообщением.
+    document.querySelectorAll('.news-view__filter-btn').forEach(function (btn) {
+      btn.classList.toggle('news-view__filter-btn--active', btn.dataset.filter === 'all');
+    });
     allDmFiles = [];
     loadedDmMessages = [];
     allMessagesLoaded = false;
