@@ -36,6 +36,9 @@
 
   /* ====== Состояние маркеров для hit-test ====== */
   var lastMarkerPositions = [];
+  // метка ориентира последнего кадра: { azimuth, elevation, x, y, visible } или null
+  var lastLandmark = null;
+  var LANDMARK_COLOR = '#ff9100';
 
   /* ====== WebGL: шейдеры, программа, буферы ====== */
   var glProgram = null;
@@ -357,6 +360,45 @@
   }
 
   /* ==========================================================================
+     Метка ориентира (после калибровки по нему): ромб в точке и вертикальная черта — по ней видно, совпал ли
+     азимут метки с предметом; высота метки — где был прицел при «Зафиксировать».
+     ========================================================================== */
+  function drawLandmarkMarker(x, y, label) {
+    ctx.save();
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x, y - 34);
+    ctx.lineTo(x, y - 10);
+    ctx.moveTo(x, y + 10);
+    ctx.lineTo(x, y + 34);
+    ctx.moveTo(x, y - 8);
+    ctx.lineTo(x + 8, y);
+    ctx.lineTo(x, y + 8);
+    ctx.lineTo(x - 8, y);
+    ctx.lineTo(x, y - 8);
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = 'rgba(0,0,0,0.6)';
+    ctx.stroke();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = LANDMARK_COLOR;
+    ctx.stroke();
+    if (label) {
+      ctx.font = LABEL_FONT;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = LANDMARK_COLOR;
+      ctx.shadowColor = 'rgba(0,0,0,0.9)';
+      ctx.shadowBlur = 4;
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = 1;
+      ctx.fillText(label, x + 12, y - 22);
+      ctx.shadowBlur = 0;
+      ctx.shadowOffsetY = 0;
+    }
+    ctx.restore();
+  }
+
+  /* ==========================================================================
      Canvas2D fallback: orbit lines (when WebGL unavailable)
      ========================================================================== */
   function drawOrbitLineFallback(points, orientationMatrix, focalPx, color) {
@@ -458,6 +500,7 @@
   function drawOverlay(params, focalPx, colorIndex) {
     if (!ctx) return;
     ctx.clearRect(0, 0, width, height);
+    lastLandmark = null;
 
     var sats = params.satellites || [];
     var om = params.orientationMatrix;
@@ -491,6 +534,14 @@
         drawMarker(sp.x, sp.y, sat, paletteFor(colorIndex, sat.noradId) || PALETTE[0], isFocused);
         lastMarkerPositions.push({ noradId: sat.noradId, x: sp.x, y: sp.y });
       }
+    }
+
+    // Метка ориентира — та же проекция, что у меток спутников (и в обзоре, и в фокусе)
+    var lm = params.landmark;
+    if (lm && isFinite(lm.azimuth) && isFinite(lm.elevation)) {
+      var lp = projectReal3D(lm.azimuth, lm.elevation, om, focalPx, width, height);
+      lastLandmark = { azimuth: lm.azimuth, elevation: lm.elevation, x: lp.x, y: lp.y, visible: lp.visible };
+      if (lp.visible) drawLandmarkMarker(lp.x, lp.y, lm.label);
     }
   }
 
@@ -554,6 +605,7 @@
   function destroy() {
     window.removeEventListener('resize', onResize);
     lastMarkerPositions = [];
+    lastLandmark = null;
     orbitSegments = [];
     lastFocalPx = 0;
     destroyGL();
@@ -588,6 +640,7 @@
       ctx.clearRect(0, 0, width, height);
     }
     lastMarkerPositions = [];
+    lastLandmark = null;
   }
 
   window.SatContactArRender = {
@@ -603,6 +656,8 @@
     // только для чтения: метки последнего кадра — [{ noradId, x, y }] в px холста
     getMarkers: function () {
       return lastMarkerPositions.map(function (m) { return { noradId: m.noradId, x: m.x, y: m.y }; });
-    }
+    },
+    // только для чтения: метка ориентира последнего кадра — { azimuth, elevation, x, y, visible } в px холста или null
+    getLandmark: function () { return lastLandmark ? Object.assign({}, lastLandmark) : null; }
   };
 })();

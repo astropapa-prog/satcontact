@@ -1,7 +1,7 @@
 /**
  * SatContact — Модуль 3: AR-трекер (Оркестратор)
  * Камера, сенсоры: компасный режим (DeviceOrientation + WMM),
- * координаты из SatContactGps, калибровка по Солнцу и Луне, аудио-прицел.
+ * координаты из SatContactGps, калибровка по Солнцу, Луне и ориентиру на карте, аудио-прицел.
  */
 (function () {
   'use strict';
@@ -21,6 +21,14 @@
   const ABSOLUTE_FEED_WAIT_MS = 3000;   // сколько ждать углов от ленты с компасом, прежде чем взять обычную
   const SENSOR_SILENCE_MS = 8000;       // столько без единого события — и человеку говорится, что датчики молчат
   const ORBITS_RETRY_MS = 5000;         // как часто повторять загрузку орбит, пока их нет
+  // Калибровка по ориентиру на карте. Пороги — по точности места (accuracy GPS-сервиса, метры), а не по слову «gps»:
+  // ошибка азимута на ориентир ≈ atan(ошибка места / расстояние до ориентира).
+  const LANDMARK_ACC_GOOD_M = 20;       // место точнее — норма; хуже — предупреждение (20 м на 1 км — 1,15°)
+  const LANDMARK_ACC_MAX_M = 100;       // хуже — по метке на карте калибровать нельзя (100 м на 1 км — 5,7°; «по сети» — ±5 км)
+  const LANDMARK_NEAR_M = 1000;         // ориентир ближе — предупреждение: ошибка азимута растёт
+  const LANDMARK_SHIFT_M = 5;           // сдвиг снимка или места для оценки близкого ориентира (5 м на 300 м — 0,95°)
+  const LANDMARK_MOVE_M = 50;           // ушли от места выбора дальше — ориентир не предлагается
+  const LIVE_DELTA_MS = 100;            // живая разность в панели калибровки обновляется не чаще
 
   /* ====== DOM ====== */
   let elVideo, elCanvas, elCanvasGL, elBack, elShowAll;
@@ -31,8 +39,10 @@
   let calibTargetButtons = [];      // кнопки целей калибровки в панели (разметка: data-calib-target)
   let elCalibFixBtn, elCalibNoTargets;
   let elCalibSensorStatus, elCalibFeedNote;
+  let elCalibDelta;                 // живая разность «азимут цели − курс камеры» до «Зафиксировать»
+  let elCalibLandmarkRow, elCalibLandmarkInfo, elCalibLandmarkWarn, elCalibLandmarkEdit, elCalibLandmarkSteer;
   let elRecalibBtn;
-  let elArGpsIndicator, elArGpsCoords, elArGpsAge, elArGpsNetBtn;
+  let elArGpsIndicator, elArGpsCoords, elArGpsSrc, elArGpsAge, elArGpsNetBtn;
 
   /* ====== Состояние ====== */
   let active = false;
@@ -66,8 +76,19 @@
 
   /* ====== Калибровочная машина состояний ====== */
   let calibState = 'calibrating';  // 'calibrating' | 'rendering'
-  let selectedCalibTarget = null;  // ключ CALIB_TARGETS: 'sun' | 'moon'
+  let selectedCalibTarget = null;  // ключ CALIB_TARGETS: 'sun' | 'moon' | 'landmark'
   let celestialAvailTimerId = null;
+  let lastLiveDeltaAt = 0;
+
+  /* ====== Ориентир для калибровки «по карте» ======
+     Живёт, пока открыта страница: выход из AR его не сбрасывает, в хранилище браузера он не пишется.
+     { kind: 'point', lat, lon, from, at, sourceId } — метка на снимке карты (азимут считается от нынешнего места);
+     { kind: 'azimuth', azimuth, from, at } — азимут ориентира числом (от географического севера).
+     from — место, откуда ориентир выбран: { lat, lon, accuracy, source } или null, если места не было. */
+  let landmark = null;
+  // После калибровки по ориентиру — где рисовать его метку: { azimuth, elevation, distance }; высота — где была ось
+  // камеры (прицел) в момент нажатия «Зафиксировать».
+  let landmarkFix = null;
 
   /* ====== Аудио ====== */
   let audioCtx = null;
@@ -268,13 +289,25 @@
   }
 
   /* ==========================================================================
-     Цели калибровки — то, на что наводят прицел: azEl(observer, date) → { azimuth, elevation }.
+     Цели калибровки — то, на что наводят прицел: azEl(observer, date) → { azimuth, elevation } или null.
      Кнопка цели в панели калибровки несёт её ключ в data-calib-target.
+     sky: true — тело на небе: доступно выше CELESTIAL_ELEVATION_THRESHOLD над горизонтом, нужно место наблюдателя.
+     sky: false — ориентир на местности (около 0° над горизонтом): порог высоты к нему не применяется, доступность —
+     по выбранному ориентиру и точности места (assessLandmark).
      ========================================================================== */
   const CALIB_TARGETS = {
-    sun: { azEl: getSunAzEl },
-    moon: { azEl: getMoonAzEl }
+    sun: { sky: true, azEl: getSunAzEl },
+    moon: { sky: true, azEl: getMoonAzEl },
+    landmark: { sky: false, azEl: getLandmarkAzEl }
   };
+
+  /** Ориентир: азимут от места наблюдателя (observer может быть null — тогда годится только азимут числом). */
+  function getLandmarkAzEl(observer) {
+    var coords = observer ? { latitude: observer.latitude, longitude: observer.longitude,
+      accuracy: observer.accuracy, source: observer.source } : null;
+    var a = assessLandmark(landmark, coords);
+    return a.usable ? { azimuth: a.azimuth, elevation: 0 } : null;
+  }
 
   /* ==========================================================================
      Матрица ориентации: R^T (world→device), row-major, ZXY Euler
@@ -372,6 +405,7 @@
       sensorReady = true;
       if (calibState === 'calibrating') updateCalibButtons();
     }
+    if (calibState === 'calibrating') updateLiveDelta(false);
   }
 
   function onOrientationAbsolute(evt) {
@@ -593,7 +627,10 @@
     if (orbitsState === 'failed' || orbitsState === 'retrying') {
       return 'Нет данных об орбитах — нужна сеть. Подключитесь к интернету: данные загрузятся сами.';
     }
-    if (!getGpsCoords()) return 'Нет координат — обновите по сети или введите вручную в Модуле 2';
+    // Без места не посчитать ни Солнце с Луной, ни азимут на метку карты; азимуту ориентира числом место не нужно.
+    if (!getGpsCoords() && targetNeedsPlace(selectedCalibTarget)) {
+      return 'Нет координат — обновите по сети или введите вручную в Модуле 2';
+    }
     if (!sensorReady) {
       if (sensorAccess === 'denied') {
         return 'Нет доступа к датчикам движения. Разрешите их сайту в настройках браузера и откройте AR заново.';
@@ -610,6 +647,11 @@
     return '';
   }
 
+  /** Нужно ли цели место наблюдателя. Цель не выбрана — нужно: так строка состояния и говорит до выбора. */
+  function targetNeedsPlace(id) {
+    return !(id === 'landmark' && landmark && landmark.kind === 'azimuth');
+  }
+
   function isReadyToCalibrate() {
     return calibBlockReason() === '';
   }
@@ -623,8 +665,7 @@
     }
     // Работает обычная лента (без компаса) — об этом сказано отдельной строкой: калибровать можно.
     if (elCalibFeedNote) elCalibFeedNote.hidden = !(sensorReady && sensorState.feed === 'relative');
-    var coords = getGpsCoords();
-    if (coords) updateCalibTargetsAvailability();
+    updateCalibTargetsAvailability();
   }
 
   function showCalibPanel(visible) {
@@ -637,44 +678,80 @@
   }
 
   /**
-   * Цели калибровки сейчас: [{ id, azimuth, elevation, available }] — где цель на небе и можно ли по ней
-   * калибровать (выше порога над горизонтом). Без координат — пустой список.
+   * Где цель калибровки сейчас: { azimuth, elevation } или null — цель недоступна (нет места, нет ориентира).
+   * coords — место из GPS-сервиса (с точностью и источником: они нужны ориентиру).
+   */
+  function targetPosition(id, coords, now) {
+    var t = CALIB_TARGETS[id];
+    if (!t) return null;
+    if (t.sky && !coords) return null;
+    var obs = coords ? { latitude: coords.latitude, longitude: coords.longitude,
+      accuracy: coords.accuracy, source: coords.source } : null;
+    return t.azEl(obs, now || new Date());
+  }
+
+  /**
+   * Цели калибровки сейчас: [{ id, sky, azimuth, elevation, available, … }] — где цель и можно ли по ней калибровать.
+   * Тела на небе — выше порога над горизонтом, без места их нет в списке. Ориентир — всегда в списке: годен ли он
+   * (выбран, место достаточно точное, отсюда), где он (азимут, расстояние) и что сказать человеку — assessLandmark.
    */
   function getCalibTargetStates() {
     var coords = getGpsCoords();
-    if (!coords) return [];
-    var obs = { latitude: coords.latitude, longitude: coords.longitude };
     var now = new Date();
-    return Object.keys(CALIB_TARGETS).map(function (id) {
-      var pos = CALIB_TARGETS[id].azEl(obs, now);
-      return {
+    var out = [];
+    Object.keys(CALIB_TARGETS).forEach(function (id) {
+      var t = CALIB_TARGETS[id];
+      if (t.sky && !coords) return;
+      var pos = targetPosition(id, coords, now);
+      var st = {
         id: id,
-        azimuth: pos.azimuth,
-        elevation: pos.elevation,
-        available: pos.elevation > CELESTIAL_ELEVATION_THRESHOLD
+        sky: !!t.sky,
+        azimuth: pos ? pos.azimuth : null,
+        elevation: pos ? pos.elevation : null,
+        // порог высоты — только для тел на небе: ориентир стоит около 0° над горизонтом
+        available: t.sky ? pos.elevation > CELESTIAL_ELEVATION_THRESHOLD : !!pos
       };
+      if (!t.sky) {
+        var a = assessLandmark(landmark, coords);
+        st.kind = a.kind;
+        st.distance = a.distance;
+        st.block = a.block;
+        st.warnings = a.warnings.slice();
+      }
+      out.push(st);
     });
+    return out;
   }
 
   function updateCalibTargetsAvailability() {
     var states = getCalibTargetStates();
-    if (!states.length) return;
-    var available = {};
-    var anyAvailable = false;
+    var byId = {};
+    var skyKnown = false;
+    var skyAvailable = false;
     states.forEach(function (s) {
-      available[s.id] = s.available;
-      if (s.available) anyAvailable = true;
+      byId[s.id] = s;
+      if (s.sky) {
+        skyKnown = true;
+        if (s.available) skyAvailable = true;
+      }
     });
 
     calibTargetButtons.forEach(function (btn) {
-      btn.disabled = !available[btn.dataset.calibTarget];
+      var s = byId[btn.dataset.calibTarget];
+      // Кнопка ориентира доступна всегда: без годного ориентира она открывает выбор на карте
+      btn.disabled = !s || (s.sky && !s.available);
     });
-    if (selectedCalibTarget && !available[selectedCalibTarget]) selectedCalibTarget = null;
+    if (selectedCalibTarget && !(byId[selectedCalibTarget] && byId[selectedCalibTarget].available)) {
+      selectedCalibTarget = null;
+    }
     syncTargetSelection();
     updateCalibCrosshair();
+    updateLandmarkUi(byId.landmark || null);
 
-    if (elCalibNoTargets) elCalibNoTargets.hidden = anyAvailable;
+    // Солнце и Луна под горизонтом (место известно): сказать, что есть калибровка по карте
+    if (elCalibNoTargets) elCalibNoTargets.hidden = !skyKnown || skyAvailable;
     updateFixButton();
+    updateLiveDelta(true);
   }
 
   function syncTargetSelection() {
@@ -687,10 +764,13 @@
     var btn = evt.currentTarget;
     if (!btn || btn.disabled) return;
     var id = btn.dataset.calibTarget;
+    // «Карта» без годного ориентира — сразу выбор ориентира на карте
+    if (!CALIB_TARGETS[id].sky && !targetPosition(id, getGpsCoords())) {
+      openPicker('pick');
+      return;
+    }
     selectedCalibTarget = (selectedCalibTarget === id) ? null : id;
-    syncTargetSelection();
-    updateFixButton();
-    updateCalibCrosshair();
+    updateCalibTargetsAvailability();
   }
 
   function updateFixButton() {
@@ -708,30 +788,277 @@
       'ar-view__calib-crosshair visible ar-view__calib-crosshair--' + selectedCalibTarget;
   }
 
-  function onFixCalibration() {
-    if (!isReadyToCalibrate() || !selectedCalibTarget) return;
-    var coords = getGpsCoords();
-    if (!coords) return;
-    var target = CALIB_TARGETS[selectedCalibTarget];
-    if (!target) return;
-    if (navigator.vibrate) navigator.vibrate(50);
-    var obs = { latitude: coords.latitude, longitude: coords.longitude };
-    var truePos = target.azEl(obs, new Date());
-    if (!truePos) return;
-
-    // Курс камеры — азимут её оси в мире по полной матрице, а не по одному углу alpha: alpha меняется
-    // и от наклона телефона вбок. Матрица для курса собирается заново из нынешних углов датчика с нулевой
-    // поправкой: хранимая могла остаться от прошлой калибровки («Калиб.» обнуляет поправку, а матрица
-    // до нового события датчика — прежняя). Склонение входит в курс и в матрицу кадра одинаково и сокращается.
+  /**
+   * Курс оси камеры по датчику — без поправки калибровки: азимут её оси в мире по полной матрице, а не по одному
+   * углу alpha (alpha меняется и от наклона телефона вбок). Матрица собирается заново из нынешних углов датчика:
+   * хранимая могла остаться от прошлой калибровки («Калиб.» обнуляет поправку, а матрица до нового события
+   * датчика — прежняя). Склонение входит в курс и в матрицу кадра одинаково и сокращается.
+   * Одна формула для «Зафиксировать», живой разности в панели и подруливания по карте.
+   */
+  function sensorHeading() {
     computeOrientationMatrix(sensorState.alpha - magneticDeclination, sensorState.beta, sensorState.gamma, headingMatrix);
     var sensorAz = cameraAxisAzimuth(headingMatrix);
-    calibrationDelta = truePos.azimuth - sensorAz;
+    return sensorAz;
+  }
+
+  /** Высота оси камеры над горизонтом, градусы: z оси камеры в мире = −m8. От поправки курса не зависит. */
+  function cameraAxisElevation(m) {
+    return Math.asin(Math.max(-1, Math.min(1, -m[8]))) * RAD;
+  }
+
+  /**
+   * Калибровка: ось камеры сейчас смотрит на азимут trueAzimuth. Поправка курса = trueAzimuth − курс оси камеры
+   * по датчику (sensorHeading), к ±180°. targetId — цель; у ориентира запоминается, где рисовать его метку.
+   */
+  function applyCalibration(trueAzimuth, targetId) {
+    var sensorAz = sensorHeading();
+    calibrationDelta = trueAzimuth - sensorAz;
     if (calibrationDelta > 180) calibrationDelta -= 360;
     if (calibrationDelta < -180) calibrationDelta += 360;
+
+    landmarkFix = null;
+    if (targetId === 'landmark') {
+      var a = assessLandmark(landmark, getGpsCoords());
+      if (a.usable) {
+        // метка ориентира — на его азимуте; высота — где был прицел (ось камеры) в момент нажатия
+        landmarkFix = { azimuth: a.azimuth, elevation: cameraAxisElevation(headingMatrix), distance: a.distance };
+      }
+    }
 
     refreshOrientationMatrix();
     clearCelestialAvailTimer();
     enterRendering();
+  }
+
+  function onFixCalibration() {
+    if (!isReadyToCalibrate() || !selectedCalibTarget) return;
+    var target = CALIB_TARGETS[selectedCalibTarget];
+    if (!target) return;
+    var truePos = targetPosition(selectedCalibTarget, getGpsCoords(), new Date());
+    if (!truePos) return;
+    if (navigator.vibrate) navigator.vibrate(50);
+    applyCalibration(truePos.azimuth, selectedCalibTarget);
+  }
+
+  /* ==========================================================================
+     Живая разность до «Зафиксировать»: азимут цели минус курс оси камеры по датчику — то, что станет поправкой.
+     Прицел на цели — число держится на месте; скачет — компас неспокоен.
+     ========================================================================== */
+  function updateLiveDelta(force) {
+    if (!elCalibDelta) return;
+    var now = Date.now();
+    if (!force && now - lastLiveDeltaAt < LIVE_DELTA_MS) return;
+    lastLiveDeltaAt = now;
+    var pos = (active && calibState === 'calibrating' && selectedCalibTarget && sensorReady)
+      ? targetPosition(selectedCalibTarget, getGpsCoords(), new Date(now)) : null;
+    if (!pos) {
+      elCalibDelta.hidden = true;
+      return;
+    }
+    var heading = sensorHeading();
+    var delta = wrap180(pos.azimuth - heading);
+    elCalibDelta.textContent = 'Азимут цели ' + formatDeg(pos.azimuth) + ' · камера ' + formatDeg(heading) +
+      ' · разница ' + (delta >= 0 ? '+' : '−') + formatDeg(Math.abs(delta));
+    elCalibDelta.hidden = false;
+  }
+
+  /* ==========================================================================
+     Ориентир «по карте»: годен ли он для калибровки и что сказать человеку
+     ========================================================================== */
+  function wrap180(x) { return ((x + 180) % 360 + 360) % 360 - 180; }
+  function norm360(x) { return ((x % 360) + 360) % 360; }
+
+  /** 123.44 → «123,4°» */
+  function formatDeg(x) { return x.toFixed(1).replace('.', ',') + '°'; }
+
+  /** Ошибка азимута при сдвиге точки на shiftM метров на расстоянии distM: «0,29°», «5,7°», «76°» */
+  function errorDegText(shiftM, distM) {
+    var e = Math.atan(shiftM / distM) * RAD;
+    return (e < 1 ? e.toFixed(2) : e < 10 ? e.toFixed(1) : String(Math.round(e))).replace('.', ',') + '°';
+  }
+
+  /** 856 → «856 м», 1234 → «1,23 км», 12345 → «12,3 км» */
+  function formatDistance(m) {
+    if (m < 1000) return Math.round(m) + ' м';
+    var km = m / 1000;
+    return (km < 10 ? km.toFixed(2) : km < 100 ? km.toFixed(1) : String(Math.round(km))).replace('.', ',') + ' км';
+  }
+
+  /** Точность места: 5 → «±5 м», 5000 → «±5 км», 1500 → «±1,5 км» */
+  function formatAccuracy(acc) {
+    if (acc < 1000) return '±' + Math.round(acc) + ' м';
+    var km = acc / 1000;
+    return '±' + (Math.abs(km - Math.round(km)) < 0.05 ? String(Math.round(km)) : km.toFixed(1).replace('.', ',')) + ' км';
+  }
+
+  /** Источник и точность места: «GPS ±5 м», «сеть ±5 км», «вручную» */
+  function placeText(coords) {
+    if (!coords) return '';
+    var names = { gps: 'GPS', network: 'сеть', manual: 'вручную', cached: 'кеш' };
+    var src = names[coords.source] || (coords.source ? String(coords.source) : 'место');
+    return coords.accuracy > 0 ? src + ' ' + formatAccuracy(coords.accuracy) : src;
+  }
+
+  /**
+   * Годен ли ориентир lm для калибровки с места coords (из GPS-сервиса) и что сказать человеку.
+   * → { kind, usable, azimuth, distance, moved, place, block — почему нельзя, warnings — о чём предупредить }.
+   * Метка на карте: азимут и расстояние — обратная задача на эллипсоиде от нынешнего места до метки; нельзя без места,
+   * при месте хуже LANDMARK_ACC_MAX_M (и «по сети») и если отсюда до места выбора дальше LANDMARK_MOVE_M.
+   * Азимут числом: годен без места; нельзя, только если место выбора известно и до него дальше LANDMARK_MOVE_M.
+   */
+  function assessLandmark(lm, coords) {
+    var res = { kind: lm ? lm.kind : null, usable: false, azimuth: null, distance: null, moved: null,
+      text: '', place: placeText(coords), block: '', warnings: [] };
+    if (!lm) {
+      res.block = 'Ориентир не выбран.';
+      return res;
+    }
+    var Geo = window.SatContactMapGeo;
+    if (lm.from && coords && Geo) {
+      var mv = Geo.inverseGeodesic(lm.from.lat, lm.from.lon, coords.latitude, coords.longitude);
+      res.moved = mv ? mv.distance : null;
+    }
+    if (res.moved != null && res.moved > LANDMARK_MOVE_M) {
+      res.block = (lm.kind === 'azimuth' ? 'Азимут введён' : 'Ориентир выбран') + ' в ' + formatDistance(res.moved) +
+        ' отсюда — выберите его заново.';
+      return res;
+    }
+    if (lm.kind === 'azimuth') {
+      res.azimuth = norm360(lm.azimuth);
+      res.text = 'азимут ' + formatDeg(res.azimuth) + ' (числом)';
+      res.usable = true;
+      return res;
+    }
+    if (!coords) {
+      res.block = 'Нет координат — азимут на метку не посчитать. Дождитесь места или введите азимут числом.';
+      return res;
+    }
+    if (!Geo) {
+      res.block = 'Нет расчёта карты (map-geo.js не загрузился).';
+      return res;
+    }
+    var g = Geo.inverseGeodesic(coords.latitude, coords.longitude, lm.lat, lm.lon);
+    if (!g || !(g.distance >= 1)) {
+      res.block = 'Метка стоит там же, где вы: выберите предмет вдали.';
+      return res;
+    }
+    res.azimuth = g.azimuth1;
+    res.distance = g.distance;
+    res.text = 'азимут ' + formatDeg(g.azimuth1) + ' · ' + formatDistance(g.distance);
+    var acc = coords.accuracy > 0 ? coords.accuracy : null;
+    if (acc != null && acc > LANDMARK_ACC_MAX_M) {
+      res.block = 'Место известно лишь с точностью ' + formatAccuracy(acc) +
+        (coords.source === 'network' ? ' (по сети)' : '') + ': по метке на карте ошибка до ' +
+        errorDegText(acc, g.distance) + '. Включите GPS и дождитесь точного места — или введите азимут числом.';
+      return res;
+    }
+    if (acc == null) {
+      res.warnings.push('Точность места неизвестна' + (coords.source === 'manual' ? ' (введено вручную)' : '') +
+        ': ошибка места 10 м даст ' + errorDegText(10, g.distance) + '.');
+    } else if (acc > LANDMARK_ACC_GOOD_M) {
+      res.warnings.push('Место известно с точностью ' + formatAccuracy(acc) + ': ошибка азимута до ' +
+        errorDegText(acc, g.distance) + '.');
+    }
+    if (g.distance < LANDMARK_NEAR_M) {
+      res.warnings.push('Ориентир ближе 1 км: сдвиг снимка или места на ' + LANDMARK_SHIFT_M + ' м даёт ошибку ' +
+        errorDegText(LANDMARK_SHIFT_M, g.distance) + ' — лучше предмет дальше.');
+    }
+    res.usable = true;
+    return res;
+  }
+
+  function landmarkButton() {
+    for (var i = 0; i < calibTargetButtons.length; i++) {
+      if (calibTargetButtons[i].dataset.calibTarget === 'landmark') return calibTargetButtons[i];
+    }
+    return null;
+  }
+
+  /** Кнопка ориентира и строка о нём в панели калибровки; st — состояние цели из getCalibTargetStates. */
+  function updateLandmarkUi(st) {
+    var btn = landmarkButton();
+    if (btn) {
+      var text = '🗺️ Карта';
+      if (st && st.available) {
+        text = '🗺️ ' + Math.round(st.azimuth) % 360 + '°' +
+          (st.kind === 'point' ? ' · ' + formatDistance(st.distance) : ' (число)');
+      }
+      if (btn.textContent !== text) btn.textContent = text;
+    }
+    if (!elCalibLandmarkRow) return;
+    var show = !!(st && st.available && selectedCalibTarget === 'landmark' && calibState === 'calibrating');
+    elCalibLandmarkRow.hidden = !show;
+    if (!show) return;
+    var coords = getGpsCoords();
+    var info = 'Ориентир: азимут ' + formatDeg(st.azimuth);
+    if (st.kind === 'point') {
+      info += ' · ' + formatDistance(st.distance) + (coords ? ' · место ' + placeText(coords) : '');
+    } else {
+      info += ' (введён числом)';
+    }
+    if (elCalibLandmarkInfo) elCalibLandmarkInfo.textContent = info;
+    var warns = (st.warnings || []).slice();
+    if (st.kind === 'azimuth' && !coords) {
+      warns.push('Нет координат: по азимуту числом калибровать можно, спутники появятся, когда место определится.');
+    }
+    if (elCalibLandmarkWarn) {
+      elCalibLandmarkWarn.textContent = warns.join(' ');
+      elCalibLandmarkWarn.hidden = !warns.length;
+    }
+  }
+
+  /* ==========================================================================
+     Выбор ориентира и подруливание — на карте модуля 2 поверх AR (app.js: window.openLandmarkPicker).
+     AR при этом не останавливается: камера, датчики и место продолжают работать.
+     ========================================================================== */
+  function openPicker(mode) {
+    if (!active || calibState !== 'calibrating' || typeof window.openLandmarkPicker !== 'function') return false;
+    var session = arSession;
+    return !!window.openLandmarkPicker({
+      mode: mode,                   // 'pick' — выбрать ориентир; 'steer' — подрулить лучом
+      landmark: landmark ? JSON.parse(JSON.stringify(landmark)) : null,
+      // годен ли ориентир отсюда: новая метка или число (место выбора — нынешнее); без аргумента — нынешний ориентир
+      assess: function (candidate) { return assessLandmark(candidate || landmark, getGpsCoords()); },
+      // курс оси камеры по датчику без поправки — для луча подруливания; null — датчики ещё молчат
+      heading: function () { return (active && sensorReady) ? sensorHeading() : null; },
+      // откуда место и с какой точностью: «GPS ±5 м»
+      place: function () { return placeText(getGpsCoords()); },
+      onClose: function (result) { onPickerClosed(session, result); }
+    });
+  }
+
+  /** Карта закрыта: result — { kind: 'point', lat, lon, sourceId } | { kind: 'azimuth', azimuth } |
+   *  { kind: 'steer', offset } | null (отмена). */
+  function onPickerClosed(session, result) {
+    if (session !== arSession || !active || calibState !== 'calibrating') return;
+    if (result && (result.kind === 'point' || result.kind === 'azimuth')) {
+      var c = getGpsCoords();
+      landmark = {
+        kind: result.kind,
+        lat: result.kind === 'point' ? result.lat : null,
+        lon: result.kind === 'point' ? result.lon : null,
+        azimuth: result.kind === 'azimuth' ? norm360(result.azimuth) : null,
+        from: c ? { lat: c.latitude, lon: c.longitude, accuracy: c.accuracy, source: c.source } : null,
+        at: Date.now(),
+        sourceId: result.sourceId || null
+      };
+      if (targetPosition('landmark', c)) selectedCalibTarget = 'landmark';
+    } else if (result && result.kind === 'steer') {
+      if (applySteer(result.offset)) return;
+    }
+    updateCalibButtons();
+  }
+
+  /**
+   * Подруливание: на карте луч от своей точки = курс оси камеры по датчику + поворот (кнопки ±1°, ±5°). Телефон
+   * смотрит на ориентир, луч доведён до ориентира — значит, настоящий курс камеры = курс по датчику + поворот:
+   * та же калибровка, что «Зафиксировать», поправка курса равна повороту.
+   */
+  function applySteer(offset) {
+    if (!isFinite(offset) || !isReadyToCalibrate()) return false;
+    if (navigator.vibrate) navigator.vibrate(50);
+    applyCalibration(sensorHeading() + offset, landmark ? 'landmark' : null);
+    return true;
   }
 
   function enterRendering() {
@@ -772,6 +1099,7 @@
     calibrationDelta = 0;
     calibState = 'calibrating';
     selectedCalibTarget = null;
+    landmarkFix = null;
     updateCalibCrosshair();
     showCalibPanel(true);
     updateCalibTargetsAvailability();
@@ -831,11 +1159,25 @@
 
     if (calibState === 'calibrating') {
       updateCalibButtons();
+    } else {
+      refreshLandmarkFix();
     }
 
     recomputePositions();
     // Строка АЗ/ЭЛ — после пересчёта: в ней положение из этого же такта
     updateHud();
+  }
+
+  /**
+   * Метка ориентира после калибровки: азимут на метку карты пересчитывается от нынешнего места (место уточнилось
+   * или человек отошёл на несколько шагов); высота — та, что была у прицела при «Зафиксировать».
+   */
+  function refreshLandmarkFix() {
+    if (!landmarkFix || !landmark || landmark.kind !== 'point') return;
+    var a = assessLandmark(landmark, getGpsCoords());
+    if (!a.usable) return;
+    landmarkFix.azimuth = a.azimuth;
+    landmarkFix.distance = a.distance;
   }
 
   /** Такт положений: где сейчас каждый спутник набора; кто над горизонтом — идёт в кадр (visibleSatellites). */
@@ -984,7 +1326,13 @@
         streamWidth: elVideo ? elVideo.videoWidth : 0,
         streamHeight: elVideo ? elVideo.videoHeight : 0,
         // набор AR: по месту спутника в нём выбирается цвет — один у метки и у линии
-        noradIds: currentNoradIds
+        noradIds: currentNoradIds,
+        // метка ориентира после калибровки по нему: видно, легла ли она на предмет
+        landmark: landmarkFix ? {
+          azimuth: landmarkFix.azimuth,
+          elevation: landmarkFix.elevation,
+          label: 'Ориентир' + (landmarkFix.distance ? ' · ' + formatDistance(landmarkFix.distance) : '')
+        } : null
       });
     }
 
@@ -1046,6 +1394,9 @@
         ? coords.latitude.toFixed(2) + '\u00B0, ' + coords.longitude.toFixed(2) + '\u00B0'
         : 'НЕТ ДАННЫХ';
     }
+
+    // откуда место и с какой точностью: «GPS ±5 м», «сеть ±5 км», «вручную»
+    if (elArGpsSrc) elArGpsSrc.textContent = coords ? placeText(coords) : '';
 
     if (elArGpsAge) {
       elArGpsAge.textContent = coords ? formatCacheAge(ageMs) : '';
@@ -1190,8 +1541,13 @@
     if (elCalibFixBtn) elCalibFixBtn.addEventListener('click', onFixCalibration);
     if (elRecalibBtn) elRecalibBtn.addEventListener('click', triggerRecalibration);
     calibTargetButtons.forEach(function (btn) { btn.addEventListener('click', onSelectCalibTarget); });
+    if (elCalibLandmarkEdit) elCalibLandmarkEdit.addEventListener('click', onLandmarkEditClick);
+    if (elCalibLandmarkSteer) elCalibLandmarkSteer.addEventListener('click', onLandmarkSteerClick);
     if (elArGpsNetBtn) elArGpsNetBtn.addEventListener('click', onArNetworkBtnClick);
   }
+
+  function onLandmarkEditClick() { openPicker('pick'); }
+  function onLandmarkSteerClick() { openPicker('steer'); }
 
   function unbindUi() {
     if (elBack) elBack.removeEventListener('click', onBackClick);
@@ -1202,6 +1558,8 @@
     if (elCalibFixBtn) elCalibFixBtn.removeEventListener('click', onFixCalibration);
     if (elRecalibBtn) elRecalibBtn.removeEventListener('click', triggerRecalibration);
     calibTargetButtons.forEach(function (btn) { btn.removeEventListener('click', onSelectCalibTarget); });
+    if (elCalibLandmarkEdit) elCalibLandmarkEdit.removeEventListener('click', onLandmarkEditClick);
+    if (elCalibLandmarkSteer) elCalibLandmarkSteer.removeEventListener('click', onLandmarkSteerClick);
     if (elArGpsNetBtn) elArGpsNetBtn.removeEventListener('click', onArNetworkBtnClick);
   }
 
@@ -1234,9 +1592,16 @@
     elCalibSensorStatus = document.getElementById('arCalibSensorStatus');
     elCalibFeedNote = document.getElementById('arCalibFeedNote');
     elCalibNoTargets = document.getElementById('arCalibNoTargets');
+    elCalibDelta = document.getElementById('arCalibDelta');
+    elCalibLandmarkRow = document.getElementById('arCalibLandmarkRow');
+    elCalibLandmarkInfo = document.getElementById('arCalibLandmarkInfo');
+    elCalibLandmarkWarn = document.getElementById('arCalibLandmarkWarn');
+    elCalibLandmarkEdit = document.getElementById('arCalibLandmarkEdit');
+    elCalibLandmarkSteer = document.getElementById('arCalibLandmarkSteer');
     elRecalibBtn = document.getElementById('arRecalibBtn');
     elArGpsIndicator = document.getElementById('arGpsIndicator');
     elArGpsCoords = document.getElementById('arGpsCoords');
+    elArGpsSrc = document.getElementById('arGpsSrc');
     elArGpsAge = document.getElementById('arGpsAge');
     elArGpsNetBtn = document.getElementById('arGpsNetBtn');
   }
@@ -1289,6 +1654,11 @@
     syncShowAllButton();            // подсветка «ВСЕ» с прошлого входа не остаётся
     syncTargetSelection();          // и выбор цели калибровки — тоже
     if (elCrosshair) elCrosshair.classList.remove('visible');   // прицел фокуса появится с фокусом после калибровки
+    // Метка ориентира — только после калибровки по нему в этом входе; сам ориентир (выбор на карте) остаётся
+    landmarkFix = null;
+    lastLiveDeltaAt = 0;
+    if (elCalibDelta) elCalibDelta.hidden = true;
+    if (elCalibLandmarkRow) elCalibLandmarkRow.hidden = true;
 
     if (currentNoradIds.length === 1) {
       focusedNoradId = currentNoradIds[0];
@@ -1376,7 +1746,10 @@
     syncShowAllButton();
     calibState = 'calibrating';
     selectedCalibTarget = null;
+    landmarkFix = null;
     updateCalibCrosshair();
+    if (elCalibDelta) elCalibDelta.hidden = true;
+    if (elCalibLandmarkRow) elCalibLandmarkRow.hidden = true;
     sensorReady = false;
     visibleSatellites = [];
     allTrajectories = {};
@@ -1393,8 +1766,11 @@
     getFocusedId: function () { return focusedNoradId; },
     setFocus: setFocus,
     getSensorState: function () { return sensorState; },
-    // только для чтения: цели калибровки сейчас — [{ id, azimuth, elevation, available }]
+    // только для чтения: цели калибровки сейчас — [{ id, sky, azimuth, elevation, available, … }]
     getCalibTargets: getCalibTargetStates,
+    // только для чтения: выбранный ориентир (копия) и где после калибровки по нему рисуется его метка
+    getLandmark: function () { return landmark ? JSON.parse(JSON.stringify(landmark)) : null; },
+    getLandmarkFix: function () { return landmarkFix ? Object.assign({}, landmarkFix) : null; },
     // только для чтения: модель камеры — угол обзора по длинной стороне кадра и размер кадра потока
     getCamera: function () {
       return {
