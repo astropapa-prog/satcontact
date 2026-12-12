@@ -1412,9 +1412,24 @@ body {
   font-size: 0.8125rem;
   font-family: var(--font-sans);
   color: #ffd54f;
+  line-height: 1.4;
 }
 
 .ar-view__calib-sensor-status[hidden] {
+  display: none !important;
+}
+
+/* Пояснение без тревоги: калибровать можно (например, работает лента без компаса) */
+.ar-view__calib-panel-note {
+  margin: 0;
+  font-size: 0.8125rem;
+  font-family: var(--font-sans);
+  color: rgba(255, 255, 255, 0.75);
+  max-width: 300px;
+  line-height: 1.4;
+}
+
+.ar-view__calib-panel-note[hidden] {
   display: none !important;
 }
 

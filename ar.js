@@ -18,6 +18,9 @@
   const DEFAULT_FOV_LONG_DEG = 67.5;
   const CELESTIAL_ELEVATION_THRESHOLD = 1;
   const CELESTIAL_AVAILABILITY_INTERVAL_MS = 10000;
+  const ABSOLUTE_FEED_WAIT_MS = 3000;   // сколько ждать углов от ленты с компасом, прежде чем взять обычную
+  const SENSOR_SILENCE_MS = 8000;       // столько без единого события — и человеку говорится, что датчики молчат
+  const ORBITS_RETRY_MS = 5000;         // как часто повторять загрузку орбит, пока их нет
 
   /* ====== DOM ====== */
   let elVideo, elCanvas, elCanvasGL, elBack, elShowAll;
@@ -27,12 +30,17 @@
   let elCalibPanel;
   let calibTargetButtons = [];      // кнопки целей калибровки в панели (разметка: data-calib-target)
   let elCalibFixBtn, elCalibNoTargets;
-  let elCalibSensorStatus;
+  let elCalibSensorStatus, elCalibFeedNote;
   let elRecalibBtn;
   let elArGpsIndicator, elArGpsCoords, elArGpsAge, elArGpsNetBtn;
 
   /* ====== Состояние ====== */
   let active = false;
+  let arSession = 0;                // номер входа в AR: запоздавший ответ прошлого входа новый не трогает
+  let orbitsState = 'idle';         // орбиты (TLE) этого входа: 'idle' | 'loading' | 'ready' | 'failed' | 'retrying'
+  let orbitsRetryAt = 0;
+  let wakeLock = null;              // действующий запрет гасить экран (WakeLockSentinel)
+  let wakeLockPending = false;
   let state = 'overview';           // 'overview' | 'focus'
   let focusedNoradId = null;
   let currentNoradIds = [];
@@ -44,8 +52,14 @@
   let cameraStream = null;
 
   /* ====== Сенсоры ====== */
-  let sensorState = { alpha: 0, beta: 0, gamma: 0, absolute: false, timestamp: 0 };
+  // feed — какая лента ориентации даёт углы: 'absolute' (с компасом), 'relative' (обычная) или null (углов ещё нет)
+  let sensorState = { alpha: 0, beta: 0, gamma: 0, feed: null, timestamp: 0 };
   let sensorReady = false;
+  let sensorAccess = 'pending';     // 'pending' — ждём углов; 'denied' — браузер отказал; 'silent' — событий нет
+  let relativeAngles = null;        // последние углы обычной ленты, пока углы берутся не из неё
+  let relativeAllowedAt = 0;        // с какого момента обычную ленту можно взять вместо ленты с компасом
+  let feedTimerId = null;
+  let silenceTimerId = null;
   let orientationMatrix = new Float64Array(9); // 3x3 rotation matrix
   const headingMatrix = new Float64Array(9);   // матрица без поправки — только для курса при калибровке
   let calibrationDelta = 0;         // azimuth correction in degrees
@@ -310,18 +324,26 @@
     return hasCamera && hasOrientation && isMobile;
   }
 
-  async function startCamera() {
+  async function startCamera(session) {
     try {
-      cameraStream = await navigator.mediaDevices.getUserMedia({
+      var stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } },
         audio: false
       });
+      if (session !== arSession || !active) {
+        // из AR вышли, пока браузер спрашивал о камере: поток этому входу уже не нужен
+        stream.getTracks().forEach(function (t) { t.stop(); });
+        return;
+      }
+      cameraStream = stream;
       elVideo.srcObject = cameraStream;
       await elVideo.play();
     } catch (e) {
+      if (session !== arSession || !active) return;
       console.error('ar.js: camera error', e);
       showFallback();
     }
+    if (session === arSession && active && calibState === 'calibrating') updateCalibButtons();
   }
 
   function stopCamera() {
@@ -333,14 +355,16 @@
   }
 
   /* ==========================================================================
-     Сенсоры: DeviceOrientation (компасный режим)
+     Сенсоры: две ленты DeviceOrientation.
+     Лента с компасом (deviceorientationabsolute) отсчитывает курс от магнитного севера. Обычная лента
+     (deviceorientation) идёт без компаса, её ноль курса случаен — калибровка по телу этот ноль убирает.
+     Углы берутся из ленты с компасом; не дала углов за ABSOLUTE_FEED_WAIT_MS — из обычной.
+     Какая лента работает, записано в sensorState.feed.
      ========================================================================== */
-  function onOrientation(evt) {
-    if (evt.alpha == null) return;
-    sensorState.alpha = evt.alpha;
-    sensorState.beta = evt.beta || 0;
-    sensorState.gamma = evt.gamma || 0;
-    sensorState.absolute = !!evt.absolute;
+  function applyOrientation(alpha, beta, gamma) {
+    sensorState.alpha = alpha;
+    sensorState.beta = beta || 0;
+    sensorState.gamma = gamma || 0;
     sensorState.timestamp = Date.now();
     refreshOrientationMatrix();
 
@@ -350,30 +374,166 @@
     }
   }
 
-  async function startSensors() {
-    if (typeof DeviceOrientationEvent !== 'undefined' &&
-        typeof DeviceOrientationEvent.requestPermission === 'function') {
-      try {
-        var perm = await DeviceOrientationEvent.requestPermission();
-        if (perm !== 'granted') {
-          console.warn('ar.js: orientation permission denied');
-          return;
-        }
-      } catch (e) {
-        console.warn('ar.js: orientation permission error', e);
-      }
+  function onOrientationAbsolute(evt) {
+    if (evt.alpha == null) return;
+    if (sensorState.feed !== 'absolute') {
+      // У лент разный ноль курса: после «Зафиксировать» лента не меняется до новой калибровки.
+      if (sensorState.feed === 'relative' && calibState === 'rendering') return;
+      sensorState.feed = 'absolute';
+      if (sensorReady && calibState === 'calibrating') updateCalibButtons();
     }
+    applyOrientation(evt.alpha, evt.beta, evt.gamma);
+  }
 
-    if ('ondeviceorientationabsolute' in window) {
-      window.addEventListener('deviceorientationabsolute', onOrientation);
-    } else {
-      window.addEventListener('deviceorientation', onOrientation);
+  function onOrientationRelative(evt) {
+    if (evt.alpha == null) return;
+    if (!relativeAngles) relativeAngles = { alpha: 0, beta: 0, gamma: 0 };
+    relativeAngles.alpha = evt.alpha;
+    relativeAngles.beta = evt.beta || 0;
+    relativeAngles.gamma = evt.gamma || 0;
+    if (sensorState.feed === 'relative') applyOrientation(evt.alpha, evt.beta, evt.gamma);
+    else if (sensorState.feed === null) adoptRelativeFeed();
+  }
+
+  /** Взять обычную ленту, если лента с компасом углов так и не дала, а обычная — дала. */
+  function adoptRelativeFeed() {
+    if (sensorState.feed !== null || !relativeAngles || Date.now() < relativeAllowedAt) return;
+    sensorState.feed = 'relative';
+    applyOrientation(relativeAngles.alpha, relativeAngles.beta, relativeAngles.gamma);
+  }
+
+  /** Ответ браузера о доступе к ленте ориентации: 'granted', 'denied', 'prompt' или 'error' (сам вызов не удался). */
+  function askOrientationPermission(absolute) {
+    try {
+      return Promise.resolve(window.DeviceOrientationEvent.requestPermission(absolute)).catch(function (e) {
+        console.warn('ar.js: orientation permission error', e);
+        return 'error';
+      });
+    } catch (e) {
+      console.warn('ar.js: orientation permission error', e);
+      return Promise.resolve('error');
     }
   }
 
+  /**
+   * Подписка на датчики. Зовётся прямо из нажатия «НАВЕСТИСЬ»: разрешение браузер даёт только по жесту.
+   * requestPermission есть в Safari и в Chrome на Android; для ленты с компасом её зовут с аргументом true.
+   */
+  async function startSensors(session) {
+    sensorAccess = 'pending';
+    var absoluteAllowed = true;
+    var DOE = window.DeviceOrientationEvent;
+    if (DOE && typeof DOE.requestPermission === 'function') {
+      var answer = await askOrientationPermission(true);
+      if (answer !== 'granted' && answer !== 'error') {
+        // ленту с компасом не дали — просим обычную
+        absoluteAllowed = false;
+        answer = await askOrientationPermission(false);
+      }
+      if (session !== arSession || !active) return;
+      if (answer !== 'granted' && answer !== 'error') {
+        console.warn('ar.js: orientation permission denied');
+        sensorAccess = 'denied';
+        if (calibState === 'calibrating') updateCalibButtons();
+        return;
+      }
+    }
+
+    if (absoluteAllowed && 'ondeviceorientationabsolute' in window) {
+      window.addEventListener('deviceorientationabsolute', onOrientationAbsolute);
+      relativeAllowedAt = Date.now() + ABSOLUTE_FEED_WAIT_MS;
+      feedTimerId = setTimeout(function () {
+        feedTimerId = null;
+        relativeAllowedAt = 0;
+        adoptRelativeFeed();
+      }, ABSOLUTE_FEED_WAIT_MS);
+    } else {
+      relativeAllowedAt = 0;        // ленты с компасом нет: обычная берётся с первого же события
+    }
+    window.addEventListener('deviceorientation', onOrientationRelative);
+
+    silenceTimerId = setTimeout(function () {
+      silenceTimerId = null;
+      if (sensorReady) return;
+      sensorAccess = 'silent';
+      if (calibState === 'calibrating') updateCalibButtons();
+    }, SENSOR_SILENCE_MS);
+  }
+
   function stopSensors() {
-    window.removeEventListener('deviceorientationabsolute', onOrientation);
-    window.removeEventListener('deviceorientation', onOrientation);
+    window.removeEventListener('deviceorientationabsolute', onOrientationAbsolute);
+    window.removeEventListener('deviceorientation', onOrientationRelative);
+    if (feedTimerId) { clearTimeout(feedTimerId); feedTimerId = null; }
+    if (silenceTimerId) { clearTimeout(silenceTimerId); silenceTimerId = null; }
+    relativeAngles = null;
+  }
+
+  /* ==========================================================================
+     Экран не гаснет, пока открыт AR (Screen Wake Lock). Когда страница уходит с экрана, браузер снимает
+     запрет сам — при возврате он берётся заново. Где такого запрета нет, AR работает без него.
+     ========================================================================== */
+  function requestWakeLock() {
+    if (!active || wakeLock || wakeLockPending) return;
+    if (!navigator.wakeLock || typeof navigator.wakeLock.request !== 'function') return;
+    if (document.visibilityState !== 'visible') return;
+    var request;
+    try {
+      request = navigator.wakeLock.request('screen');
+    } catch (e) {
+      console.warn('ar.js: wake lock unavailable', e);
+      return;
+    }
+    wakeLockPending = true;
+    Promise.resolve(request).then(function (sentinel) {
+      wakeLockPending = false;
+      if (!active) {
+        // из AR уже вышли: запрет не нужен
+        Promise.resolve().then(function () { return sentinel.release(); }).catch(function () {});
+        return;
+      }
+      wakeLock = sentinel;
+      sentinel.addEventListener('release', function () {
+        if (wakeLock === sentinel) wakeLock = null;
+      });
+    }, function (e) {
+      wakeLockPending = false;
+      console.warn('ar.js: wake lock unavailable', e);
+    });
+  }
+
+  function releaseWakeLock() {
+    var sentinel = wakeLock;
+    wakeLock = null;
+    if (sentinel) Promise.resolve().then(function () { return sentinel.release(); }).catch(function () {});
+  }
+
+  function onPageVisibilityChange() {
+    if (!active || document.visibilityState !== 'visible') return;
+    if (wakeLock && wakeLock.released) wakeLock = null;   // запрет снят браузером, пока страницы не было на экране
+    requestWakeLock();
+  }
+
+  /* ==========================================================================
+     Орбиты (TLE): без них показывать нечего. Не загрузились — человеку об этом сказано,
+     а загрузка повторяется, пока AR открыт (slowLoop).
+     ========================================================================== */
+  function loadOrbits(session) {
+    if (orbitsState !== 'idle' && orbitsState !== 'failed') return Promise.resolve();
+    // 'retrying' — повтор после неудачи: сообщение человеку остаётся, пока орбиты не загрузятся
+    orbitsState = (orbitsState === 'failed') ? 'retrying' : 'loading';
+    return Promise.resolve()
+      .then(function () { return window.SatContactTle.loadTle(); })
+      .then(function () {
+        if (session === arSession) orbitsState = 'ready';
+      }, function (e) {
+        if (session !== arSession) return;
+        console.warn('ar.js: TLE load error', e);
+        orbitsState = 'failed';
+        orbitsRetryAt = Date.now() + ORBITS_RETRY_MS;
+      })
+      .then(function () {
+        if (session === arSession && active && calibState === 'calibrating') updateCalibButtons();
+      });
   }
 
   /* ==========================================================================
@@ -425,26 +585,39 @@
   /* ==========================================================================
      Калибровочная машина состояний: переходы
      ========================================================================== */
-  function areSensorsReady() {
-    return getGpsCoords() !== null && sensorReady && cameraStream;
+  /** Что мешает калибровке — текст для человека: что случилось и что сделать. Пустая строка — всё готово. */
+  function calibBlockReason() {
+    if (orbitsState === 'failed' || orbitsState === 'retrying') {
+      return 'Нет данных об орбитах — нужна сеть. Подключитесь к интернету: данные загрузятся сами.';
+    }
+    if (!getGpsCoords()) return 'Нет координат — обновите по сети или введите вручную в Модуле 2';
+    if (!sensorReady) {
+      if (sensorAccess === 'denied') {
+        return 'Нет доступа к датчикам движения. Разрешите их сайту в настройках браузера и откройте AR заново.';
+      }
+      if (sensorAccess === 'silent') {
+        return 'Датчики движения не отвечают. Проверьте, что они разрешены сайту в настройках браузера; ' +
+          'если в телефоне их нет, AR работать не будет.';
+      }
+      return 'Ожидание сенсоров…';
+    }
+    if (!cameraStream) return 'Ожидание камеры…';
+    return '';
+  }
+
+  function isReadyToCalibrate() {
+    return calibBlockReason() === '';
   }
 
   function updateCalibButtons() {
-    var ready = areSensorsReady();
-    if (elCalibFixBtn) elCalibFixBtn.disabled = !ready || !selectedCalibTarget;
+    var reason = calibBlockReason();
+    if (elCalibFixBtn) elCalibFixBtn.disabled = reason !== '' || !selectedCalibTarget;
     if (elCalibSensorStatus) {
-      if (!ready) {
-        var msg;
-        if (!getGpsCoords()) msg = 'Нет координат \u2014 обновите по сети или введите вручную в Модуле 2';
-        else if (!sensorReady) msg = '\u041E\u0436\u0438\u0434\u0430\u043D\u0438\u0435 \u0441\u0435\u043D\u0441\u043E\u0440\u043E\u0432\u2026';
-        else if (!cameraStream) msg = '\u041E\u0436\u0438\u0434\u0430\u043D\u0438\u0435 \u043A\u0430\u043C\u0435\u0440\u044B\u2026';
-        else msg = '';
-        elCalibSensorStatus.textContent = msg;
-        elCalibSensorStatus.hidden = false;
-      } else {
-        elCalibSensorStatus.hidden = true;
-      }
+      elCalibSensorStatus.textContent = reason;
+      elCalibSensorStatus.hidden = reason === '';
     }
+    // Работает обычная лента (без компаса) — об этом сказано отдельной строкой: калибровать можно.
+    if (elCalibFeedNote) elCalibFeedNote.hidden = !(sensorReady && sensorState.feed === 'relative');
     var coords = getGpsCoords();
     if (coords) updateCalibTargetsAvailability();
   }
@@ -517,7 +690,7 @@
 
   function updateFixButton() {
     if (!elCalibFixBtn) return;
-    elCalibFixBtn.disabled = !selectedCalibTarget || !areSensorsReady();
+    elCalibFixBtn.disabled = !selectedCalibTarget || !isReadyToCalibrate();
   }
 
   function updateCalibCrosshair() {
@@ -531,7 +704,7 @@
   }
 
   function onFixCalibration() {
-    if (!areSensorsReady() || !selectedCalibTarget) return;
+    if (!isReadyToCalibrate() || !selectedCalibTarget) return;
     var coords = getGpsCoords();
     if (!coords) return;
     var target = CALIB_TARGETS[selectedCalibTarget];
@@ -647,6 +820,9 @@
 
     updateHud();
     updateArGpsStatusRow();
+
+    // орбиты не загрузились — пробуем снова: сеть могла появиться
+    if (orbitsState === 'failed' && Date.now() >= orbitsRetryAt) loadOrbits(arSession);
 
     if (calibState === 'calibrating') {
       updateCalibButtons();
@@ -1034,6 +1210,7 @@
       : [];
     elCalibFixBtn = document.getElementById('arCalibFixBtn');
     elCalibSensorStatus = document.getElementById('arCalibSensorStatus');
+    elCalibFeedNote = document.getElementById('arCalibFeedNote');
     elCalibNoTargets = document.getElementById('arCalibNoTargets');
     elRecalibBtn = document.getElementById('arRecalibBtn');
     elArGpsIndicator = document.getElementById('arGpsIndicator');
@@ -1058,6 +1235,7 @@
 
   async function initAr(options) {
     cacheDom();
+    var session = ++arSession;
     active = true;
     state = 'overview';
     focusedNoradId = null;
@@ -1065,8 +1243,11 @@
     magneticDeclination = 0;
     calibState = 'calibrating';
     renderingStarted = false;
-    sensorState = { alpha: 0, beta: 0, gamma: 0, absolute: false, timestamp: 0 };
+    sensorState = { alpha: 0, beta: 0, gamma: 0, feed: null, timestamp: 0 };
     sensorReady = false;
+    sensorAccess = 'pending';
+    relativeAngles = null;
+    orbitsState = 'idle';
     selectedCalibTarget = null;
     soundEnabled = false;
     visibleSatellites = [];
@@ -1111,17 +1292,23 @@
 
     updateArGpsStatusRow();
 
-    await Promise.all([
-      window.SatContactTle.loadTle(),
-      startCamera(),
-      startSensors()
-    ]);
+    // Всё, что браузер даёт только по жесту, запрашивается здесь же, в нажатии «НАВЕСТИСЬ», до первого
+    // ожидания: камера, разрешение на датчики, запрет гасить экран.
+    var starting = [loadOrbits(session), startCamera(session), startSensors(session)];
+    requestWakeLock();
+    document.addEventListener('visibilitychange', onPageVisibilityChange);
+
+    // Панель калибровки видна сразу: её строка состояния говорит, чего AR ждёт или что не получилось.
+    showCalibPanel(true);
+    updateCalibButtons();
+
+    await Promise.all(starting);
+    if (session !== arSession || !active) return;   // из AR вышли, пока шло ожидание
 
     initAudio();
 
     slowLoopId = setInterval(slowLoop, SLOW_LOOP_MS);
 
-    showCalibPanel(true);
     updateCalibButtons();
     clearCelestialAvailTimer();
     celestialAvailTimerId = setInterval(updateCalibTargetsAvailability, CELESTIAL_AVAILABILITY_INTERVAL_MS);
@@ -1139,6 +1326,8 @@
 
     stopCamera();
     stopSensors();
+    document.removeEventListener('visibilitychange', onPageVisibilityChange);
+    releaseWakeLock();
     destroyAudio();
     unbindUi();
 
