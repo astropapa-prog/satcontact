@@ -1514,7 +1514,7 @@
   </MemoryEntry>
   <MemoryEntry>
     <IsFavourite>false</IsFavourite>
-    <Name>-29° UFO F7 (294 750) [23967]</Name>
+    <Name>-29° UFO F7 (294.750) [23967]</Name>
     <GroupName>SATCOM</GroupName>
     <Frequency>253750000</Frequency>
     <DetectorType>NFM</DetectorType>
