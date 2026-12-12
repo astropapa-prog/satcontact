@@ -161,27 +161,20 @@
       <div id="arCrosshair" class="ar-view__crosshair"></div>
 
       <!-- Калибровочный прицел (отдельный от прицела фокусировки) -->
-      <div id="arCalibCrosshair" class="ar-view__calib-crosshair">
-        <span class="ar-view__calib-crosshair__inner"></span>
-      </div>
+      <div id="arCalibCrosshair" class="ar-view__calib-crosshair"></div>
 
-      <!-- Калибровочная панель -->
+      <!-- Калибровочная панель. Цели калибровки — кнопки одного ряда с data-calib-target (ключ в ar.js, CALIB_TARGETS);
+           новый способ калибровки — ещё одна кнопка этого ряда. -->
       <div id="arCalibPanel" class="ar-view__calib-panel" hidden>
         <p class="ar-view__calib-panel-text">Выберите небесное тело</p>
-        <div class="ar-view__phase2-bodies">
-          <button type="button" id="arCalibSun" class="ar-view__phase2-body" data-body="sun">&#9728;&#65039; Солнце</button>
-          <button type="button" id="arCalibMoon" class="ar-view__phase2-body" data-body="moon">&#127769; Луна</button>
-          <button type="button" id="arCalibPolaris" class="ar-view__phase2-body" data-body="polaris">&#11088; Полярная</button>
+        <div class="ar-view__calib-targets">
+          <button type="button" id="arCalibSun" class="ar-view__calib-target" data-calib-target="sun">&#9728;&#65039; Солнце</button>
+          <button type="button" id="arCalibMoon" class="ar-view__calib-target" data-calib-target="moon">&#127769; Луна</button>
         </div>
-        <div class="ar-view__phase2-bodies">
-          <button type="button" id="arCalibVenus" class="ar-view__phase2-body" data-body="venus">&#9734; Венера</button>
-          <button type="button" id="arCalibJupiter" class="ar-view__phase2-body" data-body="jupiter">&#9795; Юпитер</button>
-          <button type="button" id="arCalibSirius" class="ar-view__phase2-body" data-body="sirius">&#10023; Сириус</button>
-        </div>
-        <p id="arPhase2NoBodies" class="ar-view__calib-panel-warn" hidden>Нет доступных небесных тел. Дождитесь восхода Солнца или Луны.</p>
+        <p id="arCalibNoTargets" class="ar-view__calib-panel-warn" hidden>Солнце и Луна сейчас под горизонтом. Дождитесь восхода.</p>
         <p id="arCalibSensorStatus" class="ar-view__calib-sensor-status">Ожидание GPS&#8230;</p>
         <div class="ar-view__calib-actions">
-          <button type="button" id="arCalibFixBtn" class="ar-view__phase2-fix-btn" disabled>Зафиксировать</button>
+          <button type="button" id="arCalibFixBtn" class="ar-view__calib-fix-btn" disabled>Зафиксировать</button>
         </div>
       </div>
 

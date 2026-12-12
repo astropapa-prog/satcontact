@@ -1,7 +1,7 @@
 /**
  * SatContact — Модуль 3: AR-трекер (Оркестратор)
  * Камера, сенсоры: компасный режим (DeviceOrientation + WMM),
- * координаты из SatContactGps, калибровка по небесным телам, аудио-прицел.
+ * координаты из SatContactGps, калибровка по Солнцу и Луне, аудио-прицел.
  */
 (function () {
   'use strict';
@@ -24,10 +24,9 @@
   let elSoundToggle, elHud;
   let elTelemetryRow, elTelAz, elTelEl, elTelDist;
   let elFallback, elFallbackBack, elCrosshair, elCalibCrosshair;
-  let elCalibPhase2;
-  let elCalibSun, elCalibMoon, elCalibPolaris;
-  let elCalibVenus, elCalibJupiter, elCalibSirius;
-  let elCalibFixBtn, elPhase2NoBodies;
+  let elCalibPanel;
+  let calibTargetButtons = [];      // кнопки целей калибровки в панели (разметка: data-calib-target)
+  let elCalibFixBtn, elCalibNoTargets;
   let elCalibSensorStatus;
   let elRecalibBtn;
   let elArGpsIndicator, elArGpsCoords, elArGpsAge, elArGpsNetBtn;
@@ -54,7 +53,7 @@
 
   /* ====== Калибровочная машина состояний ====== */
   let calibState = 'calibrating';  // 'calibrating' | 'rendering'
-  let selectedCalibBody = null;    // 'sun' | 'moon' | 'polaris' | 'venus' | 'jupiter' | 'sirius'
+  let selectedCalibTarget = null;  // ключ CALIB_TARGETS: 'sun' | 'moon'
   let celestialAvailTimerId = null;
 
   /* ====== Аудио ====== */
@@ -165,7 +164,7 @@
   }
 
   /* ==========================================================================
-     Астрономические формулы: Солнце, Луна, Полярная звезда → AZ/EL
+     Астрономические формулы: Солнце и Луна → AZ/EL
      ========================================================================== */
   function julianDate(date) {
     return date.getTime() / 86400000 + 2440587.5;
@@ -254,91 +253,14 @@
     return raDecToAzEl(((ra % 360) + 360) % 360, dec, observer, date);
   }
 
-  function getPolarisAzEl(observer, date) {
-    const raDeg = (2 + 31 / 60 + 49 / 3600) * 15; // 2h 31m 49s → degrees
-    const decDeg = 89 + 15 / 60 + 51 / 3600;       // +89° 15' 51"
-    return raDecToAzEl(raDeg, decDeg, observer, date);
-  }
-
-  function getSiriusAzEl(observer, date) {
-    const raDeg = (6 + 45 / 60 + 9 / 3600) * 15;  // 6h 45m 09s → degrees
-    const decDeg = -(16 + 42 / 60 + 58 / 3600);    // −16° 42' 58"
-    return raDecToAzEl(raDeg, decDeg, observer, date);
-  }
-
-  function getVenusAzEl(observer, date) {
-    const T = julianCenturies(date);
-    const Le = ((280.46646 + 36000.76983 * T) % 360 + 360) % 360;
-    const Me = ((357.52911 + 35999.05029 * T) % 360 + 360) % 360;
-    const MeR = Me * DEG;
-    const earthLon = Le + (1.9146 - 0.004817 * T) * Math.sin(MeR)
-                        + 0.019993 * Math.sin(2 * MeR);
-
-    const Lv = ((181.97973 + 58517.81539 * T) % 360 + 360) % 360;
-    const Mv = ((210.33628 + 58517.49325 * T) % 360 + 360) % 360;
-    const MvR = Mv * DEG;
-    const venusLon = Lv + (0.7758 - 0.0033 * T) * Math.sin(MvR)
-                        + 0.0033 * Math.sin(2 * MvR);
-
-    const Re = 1.00014 - 0.01671 * Math.cos(MeR) - 0.00014 * Math.cos(2 * MeR);
-    const Rv = 0.72333 - 0.00489 * Math.cos(MvR) - 0.00002 * Math.cos(2 * MvR);
-
-    const earthLonR = earthLon * DEG;
-    const venusLonR = venusLon * DEG;
-
-    const xh = Rv * Math.cos(venusLonR) - Re * Math.cos(earthLonR);
-    const yh = Rv * Math.sin(venusLonR) - Re * Math.sin(earthLonR);
-    const zh = 0;
-
-    const epsilon = (23.439291 - 0.013004 * T) * DEG;
-    const xeq = xh;
-    const yeq = yh * Math.cos(epsilon) - zh * Math.sin(epsilon);
-    const zeq = yh * Math.sin(epsilon) + zh * Math.cos(epsilon);
-
-    const ra = ((Math.atan2(yeq, xeq) * RAD) % 360 + 360) % 360;
-    const dec = Math.atan2(zeq, Math.sqrt(xeq * xeq + yeq * yeq)) * RAD;
-
-    return raDecToAzEl(ra, dec, observer, date);
-  }
-
-  function getJupiterAzEl(observer, date) {
-    const T = julianCenturies(date);
-    const Le = ((280.46646 + 36000.76983 * T) % 360 + 360) % 360;
-    const Me = ((357.52911 + 35999.05029 * T) % 360 + 360) % 360;
-    const MeR = Me * DEG;
-    const earthLon = Le + (1.9146 - 0.004817 * T) * Math.sin(MeR)
-                        + 0.019993 * Math.sin(2 * MeR);
-
-    const Lj = ((34.35148 + 3034.90567 * T) % 360 + 360) % 360;
-    const Mj = ((20.02032 + 3034.69202 * T) % 360 + 360) % 360;
-    const MjR = Mj * DEG;
-    const jupLon = Lj + (5.5549 - 0.0125 * T) * Math.sin(MjR)
-                      + 0.1683 * Math.sin(2 * MjR)
-                      - 0.0066 * Math.sin(3 * MjR);
-
-    const jupLatDeg = -1.3064 + 0.0537 * Math.cos(MjR);
-    const jupLatR = jupLatDeg * DEG;
-
-    const Re = 1.00014 - 0.01671 * Math.cos(MeR) - 0.00014 * Math.cos(2 * MeR);
-    const Rj = 5.20260 - 0.25130 * Math.cos(MjR) - 0.00610 * Math.cos(2 * MjR);
-
-    const earthLonR = earthLon * DEG;
-    const jupLonR = jupLon * DEG;
-
-    const xh = Rj * Math.cos(jupLatR) * Math.cos(jupLonR) - Re * Math.cos(earthLonR);
-    const yh = Rj * Math.cos(jupLatR) * Math.sin(jupLonR) - Re * Math.sin(earthLonR);
-    const zh = Rj * Math.sin(jupLatR);
-
-    const epsilon = (23.439291 - 0.013004 * T) * DEG;
-    const xeq = xh;
-    const yeq = yh * Math.cos(epsilon) - zh * Math.sin(epsilon);
-    const zeq = yh * Math.sin(epsilon) + zh * Math.cos(epsilon);
-
-    const ra = ((Math.atan2(yeq, xeq) * RAD) % 360 + 360) % 360;
-    const dec = Math.atan2(zeq, Math.sqrt(xeq * xeq + yeq * yeq)) * RAD;
-
-    return raDecToAzEl(ra, dec, observer, date);
-  }
+  /* ==========================================================================
+     Цели калибровки — то, на что наводят прицел: azEl(observer, date) → { azimuth, elevation }.
+     Кнопка цели в панели калибровки несёт её ключ в data-calib-target.
+     ========================================================================== */
+  const CALIB_TARGETS = {
+    sun: { azEl: getSunAzEl },
+    moon: { azEl: getMoonAzEl }
+  };
 
   /* ==========================================================================
      Матрица ориентации: R^T (world→device), row-major, ZXY Euler
@@ -509,7 +431,7 @@
 
   function updateCalibButtons() {
     var ready = areSensorsReady();
-    if (elCalibFixBtn) elCalibFixBtn.disabled = !ready || !selectedCalibBody;
+    if (elCalibFixBtn) elCalibFixBtn.disabled = !ready || !selectedCalibTarget;
     if (elCalibSensorStatus) {
       if (!ready) {
         var msg;
@@ -524,11 +446,11 @@
       }
     }
     var coords = getGpsCoords();
-    if (coords) updateCelestialBodiesAvailability();
+    if (coords) updateCalibTargetsAvailability();
   }
 
   function showCalibPanel(visible) {
-    if (elCalibPhase2) elCalibPhase2.hidden = !visible;
+    if (elCalibPanel) elCalibPanel.hidden = !visible;
     if (elRecalibBtn) elRecalibBtn.hidden = visible;
   }
 
@@ -536,91 +458,87 @@
     if (celestialAvailTimerId) { clearInterval(celestialAvailTimerId); celestialAvailTimerId = null; }
   }
 
-  function updateCelestialBodiesAvailability() {
+  /**
+   * Цели калибровки сейчас: [{ id, azimuth, elevation, available }] — где цель на небе и можно ли по ней
+   * калибровать (выше порога над горизонтом). Без координат — пустой список.
+   */
+  function getCalibTargetStates() {
     var coords = getGpsCoords();
-    if (!coords) return;
+    if (!coords) return [];
     var obs = { latitude: coords.latitude, longitude: coords.longitude };
     var now = new Date();
-    var sunEl = getSunAzEl(obs, now).elevation;
-    var moonEl = getMoonAzEl(obs, now).elevation;
-    var polarisEl = getPolarisAzEl(obs, now).elevation;
-    var venusEl = getVenusAzEl(obs, now).elevation;
-    var jupiterEl = getJupiterAzEl(obs, now).elevation;
-    var siriusEl = getSiriusAzEl(obs, now).elevation;
-
-    var sunOk = sunEl > CELESTIAL_ELEVATION_THRESHOLD;
-    var moonOk = moonEl > CELESTIAL_ELEVATION_THRESHOLD;
-    var polarisOk = polarisEl > CELESTIAL_ELEVATION_THRESHOLD;
-    var venusOk = venusEl > CELESTIAL_ELEVATION_THRESHOLD;
-    var jupiterOk = jupiterEl > CELESTIAL_ELEVATION_THRESHOLD;
-    var siriusOk = siriusEl > CELESTIAL_ELEVATION_THRESHOLD;
-
-    if (elCalibSun) elCalibSun.disabled = !sunOk;
-    if (elCalibMoon) elCalibMoon.disabled = !moonOk;
-    if (elCalibPolaris) elCalibPolaris.disabled = !polarisOk;
-    if (elCalibVenus) elCalibVenus.disabled = !venusOk;
-    if (elCalibJupiter) elCalibJupiter.disabled = !jupiterOk;
-    if (elCalibSirius) elCalibSirius.disabled = !siriusOk;
-
-    if (selectedCalibBody === 'sun' && !sunOk) selectedCalibBody = null;
-    if (selectedCalibBody === 'moon' && !moonOk) selectedCalibBody = null;
-    if (selectedCalibBody === 'polaris' && !polarisOk) selectedCalibBody = null;
-    if (selectedCalibBody === 'venus' && !venusOk) selectedCalibBody = null;
-    if (selectedCalibBody === 'jupiter' && !jupiterOk) selectedCalibBody = null;
-    if (selectedCalibBody === 'sirius' && !siriusOk) selectedCalibBody = null;
-    syncBodySelection();
-    updateCalibCrosshair();
-
-    var noneAvailable = !sunOk && !moonOk && !polarisOk && !venusOk && !jupiterOk && !siriusOk;
-    if (elPhase2NoBodies) elPhase2NoBodies.hidden = !noneAvailable;
-    updatePhase2FixButton();
-  }
-
-  function syncBodySelection() {
-    [elCalibSun, elCalibMoon, elCalibPolaris, elCalibVenus, elCalibJupiter, elCalibSirius].forEach(function (btn) {
-      if (btn) btn.classList.toggle('selected', btn.dataset.body === selectedCalibBody);
+    return Object.keys(CALIB_TARGETS).map(function (id) {
+      var pos = CALIB_TARGETS[id].azEl(obs, now);
+      return {
+        id: id,
+        azimuth: pos.azimuth,
+        elevation: pos.elevation,
+        available: pos.elevation > CELESTIAL_ELEVATION_THRESHOLD
+      };
     });
   }
 
-  function onSelectCelestialBody(evt) {
+  function updateCalibTargetsAvailability() {
+    var states = getCalibTargetStates();
+    if (!states.length) return;
+    var available = {};
+    var anyAvailable = false;
+    states.forEach(function (s) {
+      available[s.id] = s.available;
+      if (s.available) anyAvailable = true;
+    });
+
+    calibTargetButtons.forEach(function (btn) {
+      btn.disabled = !available[btn.dataset.calibTarget];
+    });
+    if (selectedCalibTarget && !available[selectedCalibTarget]) selectedCalibTarget = null;
+    syncTargetSelection();
+    updateCalibCrosshair();
+
+    if (elCalibNoTargets) elCalibNoTargets.hidden = anyAvailable;
+    updateFixButton();
+  }
+
+  function syncTargetSelection() {
+    calibTargetButtons.forEach(function (btn) {
+      btn.classList.toggle('selected', btn.dataset.calibTarget === selectedCalibTarget);
+    });
+  }
+
+  function onSelectCalibTarget(evt) {
     var btn = evt.currentTarget;
     if (!btn || btn.disabled) return;
-    var body = btn.dataset.body;
-    selectedCalibBody = (selectedCalibBody === body) ? null : body;
-    syncBodySelection();
-    updatePhase2FixButton();
+    var id = btn.dataset.calibTarget;
+    selectedCalibTarget = (selectedCalibTarget === id) ? null : id;
+    syncTargetSelection();
+    updateFixButton();
     updateCalibCrosshair();
   }
 
-  function updatePhase2FixButton() {
+  function updateFixButton() {
     if (!elCalibFixBtn) return;
-    elCalibFixBtn.disabled = !selectedCalibBody || !areSensorsReady();
+    elCalibFixBtn.disabled = !selectedCalibTarget || !areSensorsReady();
   }
 
   function updateCalibCrosshair() {
     if (!elCalibCrosshair) return;
-    if (calibState !== 'calibrating' || !selectedCalibBody) {
+    if (calibState !== 'calibrating' || !selectedCalibTarget) {
       elCalibCrosshair.classList.remove('visible');
       return;
     }
     elCalibCrosshair.className =
-      'ar-view__calib-crosshair visible ar-view__calib-crosshair--' + selectedCalibBody;
+      'ar-view__calib-crosshair visible ar-view__calib-crosshair--' + selectedCalibTarget;
   }
 
   function onFixCalibration() {
-    if (!areSensorsReady() || !selectedCalibBody) return;
+    if (!areSensorsReady() || !selectedCalibTarget) return;
     var coords = getGpsCoords();
     if (!coords) return;
+    var target = CALIB_TARGETS[selectedCalibTarget];
+    if (!target) return;
     if (navigator.vibrate) navigator.vibrate(50);
-    var now = new Date();
     var obs = { latitude: coords.latitude, longitude: coords.longitude };
-    var bodyFn = {
-      sun: getSunAzEl, moon: getMoonAzEl, polaris: getPolarisAzEl,
-      venus: getVenusAzEl, jupiter: getJupiterAzEl, sirius: getSiriusAzEl
-    };
-    var fn = bodyFn[selectedCalibBody];
-    if (!fn) return;
-    var truePos = fn(obs, now);
+    var truePos = target.azEl(obs, new Date());
     if (!truePos) return;
 
     // Курс камеры — азимут её оси в мире по полной матрице, а не по одному углу alpha: alpha меняется
@@ -675,13 +593,13 @@
 
     calibrationDelta = 0;
     calibState = 'calibrating';
-    selectedCalibBody = null;
+    selectedCalibTarget = null;
     updateCalibCrosshair();
     showCalibPanel(true);
-    updateCelestialBodiesAvailability();
+    updateCalibTargetsAvailability();
     updateCalibButtons();
     clearCelestialAvailTimer();
-    celestialAvailTimerId = setInterval(updateCelestialBodiesAvailability, CELESTIAL_AVAILABILITY_INTERVAL_MS);
+    celestialAvailTimerId = setInterval(updateCalibTargetsAvailability, CELESTIAL_AVAILABILITY_INTERVAL_MS);
   }
 
   /* ==========================================================================
@@ -993,7 +911,7 @@
     }
     if (calibState === 'calibrating') {
       updateCalibButtons();
-      updateCelestialBodiesAvailability();
+      updateCalibTargetsAvailability();
     }
     updateArGpsStatusRow();
   }
@@ -1072,12 +990,7 @@
     if (elSoundToggle) elSoundToggle.addEventListener('click', onSoundToggleClick);
     if (elCalibFixBtn) elCalibFixBtn.addEventListener('click', onFixCalibration);
     if (elRecalibBtn) elRecalibBtn.addEventListener('click', triggerRecalibration);
-    if (elCalibSun) elCalibSun.addEventListener('click', onSelectCelestialBody);
-    if (elCalibMoon) elCalibMoon.addEventListener('click', onSelectCelestialBody);
-    if (elCalibPolaris) elCalibPolaris.addEventListener('click', onSelectCelestialBody);
-    if (elCalibVenus) elCalibVenus.addEventListener('click', onSelectCelestialBody);
-    if (elCalibJupiter) elCalibJupiter.addEventListener('click', onSelectCelestialBody);
-    if (elCalibSirius) elCalibSirius.addEventListener('click', onSelectCelestialBody);
+    calibTargetButtons.forEach(function (btn) { btn.addEventListener('click', onSelectCalibTarget); });
     if (elArGpsNetBtn) elArGpsNetBtn.addEventListener('click', onArNetworkBtnClick);
   }
 
@@ -1089,12 +1002,7 @@
     if (elSoundToggle) elSoundToggle.removeEventListener('click', onSoundToggleClick);
     if (elCalibFixBtn) elCalibFixBtn.removeEventListener('click', onFixCalibration);
     if (elRecalibBtn) elRecalibBtn.removeEventListener('click', triggerRecalibration);
-    if (elCalibSun) elCalibSun.removeEventListener('click', onSelectCelestialBody);
-    if (elCalibMoon) elCalibMoon.removeEventListener('click', onSelectCelestialBody);
-    if (elCalibPolaris) elCalibPolaris.removeEventListener('click', onSelectCelestialBody);
-    if (elCalibVenus) elCalibVenus.removeEventListener('click', onSelectCelestialBody);
-    if (elCalibJupiter) elCalibJupiter.removeEventListener('click', onSelectCelestialBody);
-    if (elCalibSirius) elCalibSirius.removeEventListener('click', onSelectCelestialBody);
+    calibTargetButtons.forEach(function (btn) { btn.removeEventListener('click', onSelectCalibTarget); });
     if (elArGpsNetBtn) elArGpsNetBtn.removeEventListener('click', onArNetworkBtnClick);
   }
 
@@ -1117,16 +1025,16 @@
     elFallbackBack = document.getElementById('arFallbackBack');
     elCrosshair = document.getElementById('arCrosshair');
     elCalibCrosshair = document.getElementById('arCalibCrosshair');
-    elCalibPhase2 = document.getElementById('arCalibPanel');
-    elCalibSun = document.getElementById('arCalibSun');
-    elCalibMoon = document.getElementById('arCalibMoon');
-    elCalibPolaris = document.getElementById('arCalibPolaris');
-    elCalibVenus = document.getElementById('arCalibVenus');
-    elCalibJupiter = document.getElementById('arCalibJupiter');
-    elCalibSirius = document.getElementById('arCalibSirius');
+    elCalibPanel = document.getElementById('arCalibPanel');
+    // цели калибровки — все кнопки панели с data-calib-target, чьи ключи есть в CALIB_TARGETS
+    calibTargetButtons = elCalibPanel
+      ? Array.prototype.filter.call(elCalibPanel.querySelectorAll('[data-calib-target]'), function (btn) {
+        return Object.prototype.hasOwnProperty.call(CALIB_TARGETS, btn.dataset.calibTarget);
+      })
+      : [];
     elCalibFixBtn = document.getElementById('arCalibFixBtn');
     elCalibSensorStatus = document.getElementById('arCalibSensorStatus');
-    elPhase2NoBodies = document.getElementById('arPhase2NoBodies');
+    elCalibNoTargets = document.getElementById('arCalibNoTargets');
     elRecalibBtn = document.getElementById('arRecalibBtn');
     elArGpsIndicator = document.getElementById('arGpsIndicator');
     elArGpsCoords = document.getElementById('arGpsCoords');
@@ -1159,7 +1067,7 @@
     renderingStarted = false;
     sensorState = { alpha: 0, beta: 0, gamma: 0, absolute: false, timestamp: 0 };
     sensorReady = false;
-    selectedCalibBody = null;
+    selectedCalibTarget = null;
     soundEnabled = false;
     visibleSatellites = [];
     allTrajectories = {};
@@ -1216,7 +1124,7 @@
     showCalibPanel(true);
     updateCalibButtons();
     clearCelestialAvailTimer();
-    celestialAvailTimerId = setInterval(updateCelestialBodiesAvailability, CELESTIAL_AVAILABILITY_INTERVAL_MS);
+    celestialAvailTimerId = setInterval(updateCalibTargetsAvailability, CELESTIAL_AVAILABILITY_INTERVAL_MS);
 
     slowLoop();
   }
@@ -1248,7 +1156,7 @@
     renderingStarted = false;
     showAllActive = false;
     calibState = 'calibrating';
-    selectedCalibBody = null;
+    selectedCalibTarget = null;
     updateCalibCrosshair();
     sensorReady = false;
     visibleSatellites = [];
@@ -1265,6 +1173,8 @@
     getFocusedId: function () { return focusedNoradId; },
     setFocus: setFocus,
     getSensorState: function () { return sensorState; },
+    // только для чтения: цели калибровки сейчас — [{ id, azimuth, elevation, available }]
+    getCalibTargets: getCalibTargetStates,
     // только для чтения: модель камеры — угол обзора по длинной стороне кадра и размер кадра потока
     getCamera: function () {
       return {
