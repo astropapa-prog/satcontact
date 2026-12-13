@@ -1002,6 +1002,10 @@
         ' кадров, только поворот — в ' + share(p.emulated, p.frames) +
         (p.camElFeedDeg != null ? ', высота оси камеры по ленте ' + num(p.camElFeedDeg, 0) + '°' : '');
     });
+    if (x.projection) {
+      s += '. Угол вида WebXR (матрица проекции ARCore): по вертикали ' + num(x.projection.fovVerticalDeg, 1) +
+        '°, по горизонтали ' + num(x.projection.fovHorizontalDeg, 1) + '°';
+    }
     return s + '. Сбросов слежения: ' + x.resets + '.' + (x.endedBy === 'user' ? ' Закончено вручную.' : '');
   }
 
@@ -1068,6 +1072,7 @@
         gl.clearColor(0, 0, 0, 0);
         gl.clear(gl.COLOR_BUFFER_BIT);
         var pose = frame.getViewerPose(space);
+        if (pose && pose.views && pose.views.length) recordProjection(x, pose.views[0], layer);
         var t = performance.now() - t0;
         x.frames++;
         x.rec.t.push(round(t, 1));
@@ -1096,8 +1101,39 @@
     }
   }
 
+  /**
+   * Угол обзора вида WebXR по матрице проекции (XRView.projectionMatrix: её Chrome берёт у ARCore — данные камеры из
+   * самого телефона; задача 5-10, опыт для владельца). Перспективная матрица по столбцам: m0 = 2n/(r−l), m5 = 2n/(t−b),
+   * m8 = (r+l)/(r−l), m9 = (t+b)/(t−b) — отсюда тангенсы краёв вида. Пишутся первые 5 кадров с положением, затем раз
+   * в 30 кадров; в итоге опыта — медиана. Вид заполняет экран: в портрете угол по вертикали — угол камеры ARCore по
+   * длинной стороне кадра, если экран вытянут сильнее кадра камеры (обрезка как object-fit: cover).
+   */
+  function recordProjection(x, view, layer) {
+    var p = view.projectionMatrix;
+    if (!p || p.length < 16 || !(p[0] > 0) || !(p[5] > 0)) return;
+    x.projCount = (x.projCount || 0) + 1;
+    if (x.projCount > 5 && x.projCount % 30) return;
+    var vp = layer && layer.getViewport ? layer.getViewport(view) : null;
+    var tl = (p[8] - 1) / p[0], tr = (p[8] + 1) / p[0], tb = (p[9] - 1) / p[5], tt = (p[9] + 1) / p[5];
+    (x.proj = x.proj || []).push({
+      fovH: round((Math.atan(tr) - Math.atan(tl)) * RAD, 3),
+      fovV: round((Math.atan(tt) - Math.atan(tb)) * RAD, 3),
+      viewport: vp ? [vp.width, vp.height] : null,
+      fxPx: vp ? round(p[0] * vp.width / 2, 2) : null,
+      fyPx: vp ? round(p[5] * vp.height / 2, 2) : null,
+      m: Array.prototype.slice.call(p, 0, 16).map(function (v) { return round(v, 6); })
+    });
+  }
+
   /** Итог опыта WebXR по фазам: доля кадров с положением и «только поворот», высота оси камеры по ленте и по WebXR. */
   function summarizeXr(x, feedSession) {
+    if (x.proj && x.proj.length) {
+      x.projection = {
+        fovHorizontalDeg: round(median(x.proj.map(function (q) { return q.fovH; })), 2),
+        fovVerticalDeg: round(median(x.proj.map(function (q) { return q.fovV; })), 2),
+        viewport: x.proj[0].viewport, samples: x.proj.length
+      };
+    }
     var n = x.rec.t.length;
     x.durationS = n ? round(x.rec.t[n - 1] / 1000, 1) : 0;
     x.fps = n > 1 && x.rec.t[n - 1] > 0 ? round((n - 1) / (x.rec.t[n - 1] / 1000), 1) : null;
