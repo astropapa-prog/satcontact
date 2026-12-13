@@ -644,8 +644,10 @@
     return JSON.parse(JSON.stringify(o));
   }
 
+  /** Годная запись угла: объект с углом-числом в пределах FOV_MIN_DEG…FOV_MAX_DEG (строка «75» — не число). */
   function validFovEntry(e) {
-    return !!(e && typeof e === 'object' && isFinite(e.fov) && e.fov >= FOV_MIN_DEG && e.fov <= FOV_MAX_DEG);
+    return !!(e && typeof e === 'object' && typeof e.fov === 'number' && isFinite(e.fov) &&
+      e.fov >= FOV_MIN_DEG && e.fov <= FOV_MAX_DEG);
   }
 
   /**
@@ -687,13 +689,49 @@
     return tb > ta ? b : a;
   }
 
+  /**
+   * Общий документ — только годные записи: у каждой камеры — более новая из годных. Негодная запись (угол вне пределов,
+   * не число) не побеждает годную ни при каком времени и в общий документ не идёт: её копия хранит её как была
+   * (st.keep, fovCopyTarget), состояние хранения и консоль о ней говорят (noteFovCopy).
+   */
   function mergeFovDocs(docs) {
     var out = emptyFovDoc();
     docs.forEach(function (d) {
       if (!d) return;
-      Object.keys(d.cameras).forEach(function (k) { out.cameras[k] = laterFovEntry(out.cameras[k], d.cameras[k]); });
+      Object.keys(d.cameras).forEach(function (k) {
+        var e = d.cameras[k];
+        if (validFovEntry(e)) out.cameras[k] = laterFovEntry(out.cameras[k], e);
+      });
     });
     return out;
+  }
+
+  /** Негодные записи камер понятной копии → { ключ: запись } — сами записи, как лежат. */
+  function invalidFovEntries(copy) {
+    var out = {};
+    var cams = copy && copy.status === 'ok' && copy.doc ? copy.doc.cameras : {};
+    Object.keys(cams).forEach(function (k) { if (!validFovEntry(cams[k])) out[k] = cams[k]; });
+    return out;
+  }
+
+  /**
+   * Что лежит в копии which ('local' | 'idb') после записи: годные записи общего документа и негодные записи самой копии
+   * (st.keep[which]) как были — код их не стирает и годной записью не заменяет; заменяет или стирает негодную запись
+   * только явная запись угла этой камеры или сброс (writeFovCopies).
+   */
+  function fovCopyTarget(st, which) {
+    var cams = cloneJson(st.doc.cameras);
+    var keep = st.keep[which];
+    Object.keys(keep).forEach(function (k) { cams[k] = keep[k]; });
+    return { format: FOV_STORE_FORMAT, cameras: cams };
+  }
+
+  /** Негодная запись для журнала: «угол 500», «угол "abc"», «запись null». */
+  function describeFovEntry(e) {
+    var isObj = !!(e && typeof e === 'object');
+    var v = isObj ? e.fov : e, s;
+    try { s = JSON.stringify(v); } catch (err) { s = undefined; }
+    return (isObj ? 'угол ' : 'запись ') + (s === undefined ? String(v) : s);
   }
 
   /** Документ одной строкой с ключами по порядку — чтобы сравнить две копии. */
@@ -778,7 +816,7 @@
     });
   }
 
-  function noteFovCopy(st, name, copy) {
+  function noteFovCopy(st, name, copy, keep) {
     if (copy.status === 'corrupt') {
       st.problems.push(name + ': запись испорчена (' + copy.error + ') — не применена и не тронута');
       console.warn('ar.js: camera FOV store: ' + name + ' copy is corrupt (' + copy.error + ') — kept, not applied');
@@ -788,6 +826,12 @@
     } else if (copy.converted) {
       st.problems.push(name + ': запись без поля format переведена в формат ' + FOV_STORE_FORMAT);
     }
+    // негодные записи камер в понятной копии: не применяются и не стираются — о них сказано
+    Object.keys(keep || {}).forEach(function (k) {
+      var what = describeFovEntry(keep[k]);
+      st.problems.push(name + ': у камеры «' + k + '» негодная запись (' + what + ') — не применена и не тронута');
+      console.warn('ar.js: camera FOV store: ' + name + ' has an invalid entry for «' + k + '» (' + what + ') — kept, not applied');
+    });
   }
 
   /** Копию можно писать: она понятна или её нет. Испорченную, новую по формату и недоступную код не трогает. */
@@ -795,19 +839,35 @@
     return copy.status === 'ok' || copy.status === 'missing';
   }
 
-  /** Записать общий документ в обе копии (те, что можно писать) → { local, idb }: 'записана' | 'ошибка' | 'не тронута'. */
-  function writeFovCopies(st) {
+  /**
+   * Записать общий документ в обе копии (те, что можно писать); негодные записи каждой копии остаются как были. Явное
+   * действие по камерам explicitKeys — запись угла (action 'запись') или сброс ('сброс') — заменяет или стирает и их,
+   * в обеих копиях; об этом — в состоянии хранения. → { local, idb }: 'записана' | 'ошибка' | 'не тронута'.
+   */
+  function writeFovCopies(st, explicitKeys, action) {
     var res = { local: 'не тронута', idb: 'не тронута' };
-    var doc = cloneJson(st.doc);
+    var dropped = { local: [], idb: [] };
+    (explicitKeys || []).forEach(function (k) {
+      ['local', 'idb'].forEach(function (w) {
+        if (Object.prototype.hasOwnProperty.call(st.keep[w], k)) { delete st.keep[w][k]; dropped[w].push(k); }
+      });
+    });
+    function noteDropped(name, w) {
+      dropped[w].forEach(function (k) {
+        st.problems.push(name + ': негодная запись камеры «' + k + '» ' + (action === 'сброс' ? 'стёрта сбросом' : 'заменена новым углом'));
+      });
+    }
     if (fovCopyWritable(st.local)) {
-      res.local = writeLocalFovCopy(doc) ? 'записана' : 'ошибка';
-      if (res.local === 'записана') st.local = { status: 'ok', doc: doc };
+      var ldoc = fovCopyTarget(st, 'local');
+      res.local = writeLocalFovCopy(ldoc) ? 'записана' : 'ошибка';
+      if (res.local === 'записана') { st.local = { status: 'ok', doc: ldoc }; noteDropped('localStorage', 'local'); }
     }
     var idbJob = Promise.resolve();
     if (fovCopyWritable(st.idb)) {
-      idbJob = writeIdbFovCopy(doc).then(function (ok) {
+      var idoc = fovCopyTarget(st, 'idb');
+      idbJob = writeIdbFovCopy(idoc).then(function (ok) {
         res.idb = ok ? 'записана' : 'ошибка';
-        if (ok) st.idb = { status: 'ok', doc: doc };
+        if (ok) { st.idb = { status: 'ok', doc: idoc }; noteDropped('IndexedDB', 'idb'); }
       });
     }
     return idbJob.then(function () { return res; });
@@ -815,29 +875,37 @@
 
   /**
    * Прочитать обе копии угла камер: localStorage — сразу (угол действует с первого кадра), IndexedDB — следом; затем
-   * свести их (у каждой камеры — более новая запись) и дописать недостающую или отставшую копию. → состояние хранения.
+   * свести их (у каждой камеры — более новая из годных записей) и дописать недостающую или отставшую копию; негодные
+   * записи копий остаются в них как были. → состояние хранения.
    */
   function loadFovStore() {
     var local = readLocalFovCopy();
-    var st = { doc: local.status === 'ok' ? cloneJson(local.doc) : emptyFovDoc(), local: local,
-      idb: { status: 'reading', doc: null }, restored: [], problems: [], ready: null };
-    noteFovCopy(st, 'localStorage', local);
+    // keep — негодные записи каждой копии: лежат в ней как были (fovCopyTarget), пока их не заменит явное действие;
+    // explicit — углы, записанные (set), пока шло чтение копий
+    var st = { doc: mergeFovDocs([local.status === 'ok' ? local.doc : null]), local: local,
+      idb: { status: 'reading', doc: null }, keep: { local: invalidFovEntries(local), idb: {} }, explicit: {},
+      restored: [], problems: [], ready: null };
+    noteFovCopy(st, 'localStorage', local, st.keep.local);
     fovStore = st;
     st.ready = readIdbFovCopy().then(function (idb) {
       st.idb = idb;
-      noteFovCopy(st, 'IndexedDB', idb);
-      // записи, сделанные, пока шло чтение (set), уже в st.doc и новее — они остаются
+      st.keep.idb = invalidFovEntries(idb);
+      noteFovCopy(st, 'IndexedDB', idb, st.keep.idb);
       st.doc = mergeFovDocs([st.doc, local.status === 'ok' ? local.doc : null, idb.status === 'ok' ? idb.doc : null]);
-      var want = canonicalFovJson(st.doc);
-      var hasData = Object.keys(st.doc.cameras).length > 0;
+      // угол, записанный, пока шло чтение, — последнее слово для своей камеры: время записи в копии (часы телефона
+      // могли идти иначе) его не перебивает
+      Object.keys(st.explicit).forEach(function (k) { st.doc.cameras[k] = st.explicit[k]; });
+      st.explicit = null;
       var jobs = [];
       var copies = [['localStorage', 'local'], ['IndexedDB', 'idb']];
       copies.forEach(function (c) {
         var copy = st[c[1]];
-        var stale = copy.status === 'ok' && (copy.converted || canonicalFovJson(copy.doc) !== want);
+        if (!fovCopyWritable(copy)) return;
+        var doc = fovCopyTarget(st, c[1]);
+        var hasData = Object.keys(doc.cameras).length > 0;
+        var stale = copy.status === 'ok' && (copy.converted || canonicalFovJson(copy.doc) !== canonicalFovJson(doc));
         if (!(hasData && (copy.status === 'missing' || stale))) return;
         var restoring = copy.status === 'missing';
-        var doc = cloneJson(st.doc);
         jobs.push((c[1] === 'local' ? Promise.resolve(writeLocalFovCopy(doc)) : writeIdbFovCopy(doc)).then(function (ok) {
           if (!ok) { st.problems.push(c[0] + ': не записалась'); return; }
           st[c[1]] = { status: 'ok', doc: doc };
@@ -847,6 +915,7 @@
       return Promise.all(jobs).then(function () { return st; });
     }, function (e) {
       st.idb = { status: 'unavailable', doc: null, error: String(e) };
+      st.explicit = null;
       return st;
     });
     return st;
@@ -884,21 +953,28 @@
     var entry = Object.assign({}, extra && typeof extra === 'object' ? extra : {},
       { fov: Math.round(fov * 100) / 100, source: String(source || 'unknown'), at: new Date().toISOString() });
     st.doc.cameras[key] = entry;
+    if (st.explicit) st.explicit[key] = entry;
     return st.ready.then(function () {
-      st.doc.cameras[key] = laterFovEntry(st.doc.cameras[key], entry);
-      return writeFovCopies(st).then(function (copies) {
+      // явная запись — последнее слово для этой камеры, какое бы время ни стояло в копиях; в обеих копиях — новая
+      // запись (и вместо негодной, если была)
+      st.doc.cameras[key] = entry;
+      return writeFovCopies(st, [key], 'запись').then(function (copies) {
         return { ok: true, key: key, entry: cloneJson(entry), copies: copies };
       });
     });
   }
 
-  /** Стереть угол камеры — только по явному действию человека (сброс). → Promise<{ ok, key, removed, copies }>. */
+  /**
+   * Стереть угол камеры — только по явному действию человека (сброс): из общего документа и из обеих копий, и годную, и
+   * негодную запись. → Promise<{ ok, key, removed, copies }>.
+   */
   function forgetCameraFov(key) {
     var st = fovStoreState();
     return st.ready.then(function () {
-      if (!key || !Object.prototype.hasOwnProperty.call(st.doc.cameras, key)) return { ok: true, key: key || null, removed: false };
+      var has = function (m) { return Object.prototype.hasOwnProperty.call(m, key); };
+      if (!key || !(has(st.doc.cameras) || has(st.keep.local) || has(st.keep.idb))) return { ok: true, key: key || null, removed: false };
       delete st.doc.cameras[key];
-      return writeFovCopies(st).then(function (copies) { return { ok: true, key: key, removed: true, copies: copies }; });
+      return writeFovCopies(st, [key], 'сброс').then(function (copies) { return { ok: true, key: key, removed: true, copies: copies }; });
     });
   }
 
@@ -2403,12 +2479,14 @@
    *   keyFor(label, streamW, streamH) — ключ камеры: метка и размер кадра (длинная × короткая); null — размера нет;
    *   keyOf(stream, video?)           — ключ камеры потока (по кадру видео, без него — по настройке дорожки);
    *   currentKey()                    — ключ камеры, что сейчас в AR (null — кадра ещё нет);
-   *   fov.get(key)                    — запись угла камеры { fov, source, at, … } (копия) или null;
+   *   fov.get(key)                    — годная запись угла камеры { fov, source, at, … } (копия) или null;
    *   fov.set(key, fov, source, extra) — записать угол: fov — по длинной стороне кадра потока, 30…130°; source — откуда
-   *                                     ('auto', 'exif', 'webxr', 'user' …); extra — разброс, число замеров и т. п.
+   *                                     ('auto', 'exif', 'webxr', 'user' …); extra — разброс, число замеров и т. п.;
+   *                                     заменяет запись камеры в обеих копиях, и негодную тоже
    *                                     → Promise<{ ok, key, entry, copies } | { ok: false, reason }>;
    *   fov.setForCurrentCamera(fov, source, extra) — то же для камеры, что сейчас в AR;
-   *   fov.forget(key)                 — стереть угол камеры: только по явному сбросу человеком → Promise;
+   *   fov.forget(key)                 — стереть угол камеры (и негодную запись) в обеих копиях: только по явному сбросу
+   *                                     человеком → Promise;
    *   fov.status()                    — копии (ok / missing / corrupt / newer / unavailable), что восстановлено, что не так;
    *   fov.ready()                     — Promise: обе копии прочитаны и сведены.
    * Угол применяется в AR, только если ключ открытой камеры равен ключу записи: Chrome дал другую камеру или другой
