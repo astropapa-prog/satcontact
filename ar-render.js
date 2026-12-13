@@ -171,6 +171,164 @@
     return (Math.max(streamW, streamH) * s / 2) / Math.tan((fovLongDeg / 2) * DEG);
   }
 
+  /**
+   * Угол обзора по длинной стороне кадра потока, градусы, по фокусу focalPx (px холста) — обратный расчёт к
+   * computeFocalPx. Фокус в px кадра потока — с viewW = streamW, viewH = streamH.
+   */
+  function fovLongFromFocalPx(viewW, viewH, streamW, streamH, focalPx) {
+    // при угле 90° тангенс половины угла равен 1: фокус равен половине длинной стороны кадра на экране
+    var half = computeFocalPx(viewW, viewH, streamW, streamH, 90);
+    return 2 * Math.atan(half / focalPx) / DEG;
+  }
+
+  /* ==========================================================================
+     Фокус камеры по повороту телефона и смещению точки в кадре — чистая функция (без страницы и состояния):
+     для самокалибровки угла обзора по видео и гироскопу и для разбора замеров с телефона.
+     ========================================================================== */
+  /** Остаток модели на паре при фокусе f: [dx, dy] px или null, если точка оказалась за камерой. */
+  function focalPairResidual(q, p1, p2, f) {
+    // направление на точку в положении 1 (ось камеры — −z устройства), затем в положении 2: Q·v1
+    var x = p1[0] / f, y = p1[1] / f;
+    var wx = q[0] * x + q[1] * y - q[2];
+    var wy = q[3] * x + q[4] * y - q[5];
+    var wz = q[6] * x + q[7] * y - q[8];
+    var cz = -wz;
+    if (!(cz > 0.01)) return null;
+    return [f * wx / cz - p2[0], f * wy / cz - p2[1]];
+  }
+
+  function focalCost(qs, pairs, f) {
+    var c = 0;
+    for (var i = 0; i < pairs.length; i++) {
+      var r = focalPairResidual(qs[i], pairs[i].p1, pairs[i].p2, f);
+      if (!r) return Infinity;
+      c += r[0] * r[0] + r[1] * r[1];
+    }
+    return c;
+  }
+
+  /** Вещественные корни a3·u³ + a2·u² + a1·u + a0 = 0. */
+  function realCubicRoots(a3, a2, a1, a0) {
+    if (!(Math.abs(a3) > 1e-300)) {
+      if (!(Math.abs(a2) > 1e-300)) return Math.abs(a1) > 1e-300 ? [-a0 / a1] : [];
+      var d = a1 * a1 - 4 * a2 * a0;
+      if (d < 0) return [];
+      return [(-a1 + Math.sqrt(d)) / (2 * a2), (-a1 - Math.sqrt(d)) / (2 * a2)];
+    }
+    var a = a2 / a3, b = a1 / a3, c = a0 / a3;
+    var p = b - a * a / 3, q = 2 * a * a * a / 27 - a * b / 3 + c;
+    var disc = q * q / 4 + p * p * p / 27;
+    if (Math.abs(p) < 1e-300) return [Math.cbrt(-q) - a / 3];
+    if (disc > 0) {
+      var sq = Math.sqrt(disc);
+      return [Math.cbrt(-q / 2 + sq) + Math.cbrt(-q / 2 - sq) - a / 3];
+    }
+    var m = 2 * Math.sqrt(-p / 3);
+    var phi = Math.acos(Math.max(-1, Math.min(1, 3 * q / (p * m))));
+    return [0, 1, 2].map(function (k) { return m * Math.cos((phi - 2 * Math.PI * k) / 3) - a / 3; });
+  }
+
+  /** Минимум остатка золотым сечением на отрезке [x0, x3]: { f, c }. */
+  function refineFocal(qs, pairs, x0, x3) {
+    var g = (Math.sqrt(5) - 1) / 2;
+    var x1 = x3 - g * (x3 - x0), x2 = x0 + g * (x3 - x0);
+    var c1 = focalCost(qs, pairs, x1), c2 = focalCost(qs, pairs, x2);
+    for (var it = 0; it < 200 && (x3 - x0) > 1e-12 * x3; it++) {
+      if (c1 <= c2) { x3 = x2; x2 = x1; c2 = c1; x1 = x3 - g * (x3 - x0); c1 = focalCost(qs, pairs, x1); }
+      else { x0 = x1; x1 = x2; c1 = c2; x2 = x0 + g * (x3 - x0); c2 = focalCost(qs, pairs, x2); }
+    }
+    var f = (x0 + x3) / 2;
+    return { f: f, c: focalCost(qs, pairs, f) };
+  }
+
+  /**
+   * Фокус камеры, px, по парам наблюдений одной далёкой точки до и после поворота телефона.
+   * pairs: [{ m1, m2, p1, p2 }]:
+   *   m1, m2 — ориентация телефона в двух положениях в соглашении AR: Rᵀ (мир → устройство) построчно, как
+   *            orientationMatrix в ar.js; обе — из одной ленты (её ноль курса в поворот не входит);
+   *   p1, p2 — место точки на картинке в этих положениях: [x, y] px от центра кадра, x вправо, y вверх
+   *            (p1 = [0, 0] — точка была в прицеле).
+   * Модель — точечная камера: направление на точку в положении 1 — (x1/f, y1/f, −1), в положении 2 — Q·v1, Q = m2·m1ᵀ,
+   * место — f·(vx/−vz, vy/−vz). Фокус — наименьшие квадраты остатка по обеим осям всех пар: если у всех пар
+   * p1 = [0, 0], ответ в одну формулу. Иначе у остатка бывает несколько ям, а настоящая — узкая; кандидаты: на каждой
+   * оси пары уравнение квадратное по f (α·f² + β·f + γ = 0), минимум суммы их квадратов — корни кубического уравнения
+   * (на точных данных среди них есть ответ), плюс ямы мелкой логарифмической сетки; каждый кандидат уточняется золотым
+   * сечением по настоящему остатку, берётся наименьший.
+   * opts: { minPx, maxPx } — пределы поиска (по умолчанию 30…30000 px).
+   * → { focalPx, rmsPx — средний остаток на ось, n — пар } или null (пар нет, точка нигде не сдвинулась, решения нет).
+   */
+  function estimateFocalPx(pairs, opts) {
+    if (!pairs || !pairs.length) return null;
+    opts = opts || {};
+    var lo = opts.minPx > 0 ? opts.minPx : 30, hi = opts.maxPx > lo ? opts.maxPx : 30000;
+    var qs = [], centered = true, sxy = 0, suu = 0;
+    for (var i = 0; i < pairs.length; i++) {
+      var a = pairs[i].m1, b = pairs[i].m2;
+      // Q = m2 · m1ᵀ (построчно)
+      var q = new Array(9);
+      for (var r = 0; r < 3; r++) {
+        for (var c = 0; c < 3; c++) q[r * 3 + c] = b[r * 3] * a[c * 3] + b[r * 3 + 1] * a[c * 3 + 1] + b[r * 3 + 2] * a[c * 3 + 2];
+      }
+      qs.push(q);
+      var p1 = pairs[i].p1, p2 = pairs[i].p2;
+      if (p1[0] !== 0 || p1[1] !== 0) centered = false;
+      // точка из прицела: v1 = (0, 0, −1), место во втором положении = f·(u, t)
+      var cz = q[8];
+      if (cz > 0.01) {
+        var u = -q[2] / cz, t = -q[5] / cz;
+        sxy += p2[0] * u + p2[1] * t;
+        suu += u * u + t * t;
+      }
+    }
+    var f;
+    if (centered) {
+      if (!(suu > 1e-12)) return null;
+      f = sxy / suu;
+      if (!(f >= lo && f <= hi)) return null;
+    } else {
+      var cands = [];
+      // кандидаты из кубического уравнения (f = S·u: числа одного порядка)
+      var S = 1000, A3 = 0, A2 = 0, A1 = 0, A0 = 0;
+      for (var j = 0; j < pairs.length; j++) {
+        var qj = qs[j], x1 = pairs[j].p1[0], y1 = pairs[j].p1[1], x2 = pairs[j].p2[0], y2 = pairs[j].p2[1];
+        var ax = qj[0] * x1 + qj[1] * y1, ay = qj[3] * x1 + qj[4] * y1, az = qj[6] * x1 + qj[7] * y1;
+        // w = Q·(x1, y1, −f) = a − f·(q2, q5, q8); x2·(f·q8 − az) = f·(ax − f·q2) — и так же по y
+        var axes = [[qj[2], x2 * qj[8] - ax, -x2 * az], [qj[5], y2 * qj[8] - ay, -y2 * az]];
+        for (var e = 0; e < 2; e++) {
+          var a2 = axes[e][0] * S * S, a1 = axes[e][1] * S, a0 = axes[e][2];
+          A3 += 2 * a2 * a2; A2 += 3 * a2 * a1; A1 += a1 * a1 + 2 * a2 * a0; A0 += a1 * a0;
+        }
+      }
+      realCubicRoots(A3, A2, A1, A0).forEach(function (u) {
+        var fu = u * S;
+        if (fu >= lo && fu <= hi) cands.push([fu * 0.97, fu * 1.03]);
+      });
+      // и ямы мелкой логарифмической сетки
+      var steps = 1200, prev = Infinity, cur = focalCost(qs, pairs, lo), pits = [];
+      for (var k = 0; k <= steps; k++) {
+        var next = k < steps ? focalCost(qs, pairs, lo * Math.pow(hi / lo, (k + 1) / steps)) : Infinity;
+        if (isFinite(cur) && cur <= prev && cur <= next) pits.push({ k: k, c: cur });
+        prev = cur; cur = next;
+      }
+      pits.sort(function (p, q2) { return p.c - q2.c; }).slice(0, 5).forEach(function (p) {
+        cands.push([lo * Math.pow(hi / lo, Math.max(0, p.k - 1) / steps), lo * Math.pow(hi / lo, Math.min(steps, p.k + 1) / steps)]);
+      });
+      var best = null;
+      cands.forEach(function (iv) {
+        var rf = refineFocal(qs, pairs, Math.max(lo, iv[0]), Math.min(hi, iv[1]));
+        if (isFinite(rf.c) && (best === null || rf.c < best.c)) best = rf;
+      });
+      if (!best) return null;
+      f = best.f;
+      // точка нигде не сдвинулась — фокус не определён (наклон остатка по фокусу ничтожен)
+      var cf = focalCost(qs, pairs, f), cs = focalCost(qs, pairs, f * 1.01);
+      if (!(Math.abs(cs - cf) > 1e-12)) return null;
+    }
+    var cost = focalCost(qs, pairs, f);
+    if (!isFinite(cost)) return null;
+    return { focalPx: f, rmsPx: Math.sqrt(cost / (2 * pairs.length)), n: pairs.length };
+  }
+
   /* ==========================================================================
      Проекция Real 3D (JS — для Canvas2D маркеров + WebGL fallback)
      ========================================================================== */
@@ -658,6 +816,11 @@
       return lastMarkerPositions.map(function (m) { return { noradId: m.noradId, x: m.x, y: m.y }; });
     },
     // только для чтения: метка ориентира последнего кадра — { azimuth, elevation, x, y, visible } в px холста или null
-    getLandmark: function () { return lastLandmark ? Object.assign({}, lastLandmark) : null; }
+    getLandmark: function () { return lastLandmark ? Object.assign({}, lastLandmark) : null; },
+    // чистые функции модели камеры (без состояния): фокус в px холста — та же формула, что у меток и линий; угол по
+    // фокусу; фокус по повороту телефона и смещению точки в кадре (для самокалибровки угла и разбора замеров)
+    computeFocalPx: computeFocalPx,
+    fovLongFromFocalPx: fovLongFromFocalPx,
+    estimateFocalPx: estimateFocalPx
   };
 })();

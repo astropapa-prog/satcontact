@@ -16,6 +16,18 @@
   // Угол обзора камеры по длинной стороне кадра, пока настоящий неизвестен: середина между камерами
   // с фокусом 24 и 28 мм в пересчёте (71,6° и 63,4°). Фокус в пикселях считает ar-render.js (computeFocalPx).
   const DEFAULT_FOV_LONG_DEG = 67.5;
+  // Угол обзора, известный для камеры (источник — поле source: самокалибровка, данные телефона и т. п.), хранится в
+  // браузере телефона: ключ — метка камеры и размер кадра потока (длинная × короткая сторона), значение —
+  // { fov, source, at, … }. Нет записи — DEFAULT_FOV_LONG_DEG.
+  const FOV_STORE_KEY = 'satcontact_ar_fov';
+  const FOV_MIN_DEG = 30;               // угол вне этих пределов — ошибка: не записывается и не читается
+  const FOV_MAX_DEG = 130;
+  // Камера. Chrome на Android по facingMode 'environment' открывает заднюю камеру с наибольшим номером (так он строит
+  // список камер), а главная задняя по правилам Android — с наименьшим (CDD 2.2.7.2: «primary rear-facing camera is the
+  // rear-facing camera with the lowest camera ID»). Номер — в метке камеры: «camera N, facing back» (Chrome; до 2025 года
+  // «camera2 N, …»), «Camera N, Facing back, Orientation 90» (Firefox). Метки другого вида — выбор не трогается.
+  const BACK_CAMERA_LABEL_RE = /^camera2?\s*(\d+),\s*facing back(?:,\s*orientation\s*\d+)?$/i;
+  const CAMERA_STORE_KEY = 'satcontact_ar_camera';   // главная задняя камера прошлого входа: { deviceId, label }
   const CELESTIAL_ELEVATION_THRESHOLD = 1;
   const CELESTIAL_AVAILABILITY_INTERVAL_MS = 10000;
   const ABSOLUTE_FEED_WAIT_MS = 3000;   // сколько ждать углов от ленты с компасом, прежде чем взять обычную
@@ -59,6 +71,10 @@
   let initialNoradIdToName = {};
   let showAllActive = false;
   let cameraStream = null;
+
+  /* ====== Камера: выбор, угол обзора ====== */
+  let cameraInfo = null;            // какая камера открыта и почему (для журнала: getCamera)
+  let fovStoreCache = null;         // углы камер из хранилища: { ключ камеры → { fov, source, at, … } }
 
   /* ====== Сенсоры ====== */
   // feed — какая лента ориентации даёт углы: 'absolute' (с компасом), 'relative' (обычная) или null (углов ещё нет)
@@ -358,20 +374,145 @@
     return hasCamera && hasOrientation && isMobile;
   }
 
-  async function startCamera(session) {
+  function stopStream(stream) {
+    if (stream && stream.getTracks) stream.getTracks().forEach(function (t) { t.stop(); });
+  }
+
+  function videoTrack(stream) {
+    var tracks = stream && stream.getVideoTracks ? stream.getVideoTracks() : null;
+    return tracks && tracks.length ? tracks[0] : null;
+  }
+
+  function trackSettings(track) {
+    try { return (track && typeof track.getSettings === 'function' && track.getSettings()) || {}; } catch (e) { return {}; }
+  }
+
+  function trackCapabilities(track) {
+    try { return (track && typeof track.getCapabilities === 'function' && track.getCapabilities()) || {}; } catch (e) { return {}; }
+  }
+
+  function videoConstraints(extra) {
+    return Object.assign({ width: { ideal: 1280 }, height: { ideal: 720 } }, extra);
+  }
+
+  /** Поток камеры или null, если не открылась (причина — в консоли). */
+  function openVideo(extra) {
+    return navigator.mediaDevices.getUserMedia({ video: videoConstraints(extra), audio: false }).catch(function (e) {
+      console.warn('ar.js: camera open error', e);
+      return null;
+    });
+  }
+
+  /** Номер задней камеры из метки («camera 0, facing back» → 0) или null, если метка другого вида. */
+  function backCameraNumber(label) {
+    var m = BACK_CAMERA_LABEL_RE.exec(String(label || '').trim());
+    return m ? parseInt(m[1], 10) : null;
+  }
+
+  /**
+   * Главная задняя камера среди устройств enumerateDevices: наименьший номер в метке «camera N, facing back».
+   * → { device: { label, n, deviceId } | null, candidates: [{ label, n, deviceId }], reason — словами }.
+   */
+  function pickPrimaryBackCamera(devices) {
+    var res = { device: null, candidates: [], reason: '' };
+    if (!devices) { res.reason = 'браузер не даёт список камер — камера браузера оставлена'; return res; }
+    var cams = devices.filter(function (d) { return d && d.kind === 'videoinput'; });
+    if (!cams.length) { res.reason = 'список камер пуст — камера браузера оставлена'; return res; }
+    if (cams.every(function (d) { return !d.label; })) {
+      res.reason = 'метки камер не видны — камера браузера оставлена';
+      return res;
+    }
+    cams.forEach(function (d) {
+      var n = backCameraNumber(d.label);
+      if (n != null) res.candidates.push({ label: d.label, n: n, deviceId: d.deviceId });
+    });
+    if (!res.candidates.length) { res.reason = 'метки камер незнакомого вида — камера браузера оставлена'; return res; }
+    res.candidates.sort(function (a, b) { return a.n - b.n; });
+    res.device = res.candidates[0];
+    res.reason = res.candidates.length > 1
+      ? 'главная задняя камера — с наименьшим номером в метке (правила Android, CDD 2.2.7.2)'
+      : 'задняя камера одна';
+    return res;
+  }
+
+  function listCameras() {
+    var md = navigator.mediaDevices;
+    if (!md || typeof md.enumerateDevices !== 'function') return Promise.resolve(null);
+    return Promise.resolve().then(function () { return md.enumerateDevices(); }).catch(function (e) {
+      console.warn('ar.js: enumerateDevices error', e);
+      return null;
+    });
+  }
+
+  function readJsonStore(key) {
     try {
-      var stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } },
-        audio: false
-      });
+      var raw = window.localStorage ? window.localStorage.getItem(key) : null;
+      var o = raw ? JSON.parse(raw) : null;
+      return (o && typeof o === 'object') ? o : null;
+    } catch (e) { return null; }   // хранилища нет или запись испорчена
+  }
+
+  function writeJsonStore(key, value) {
+    try {
+      if (!window.localStorage) return false;
+      if (value == null) window.localStorage.removeItem(key);
+      else window.localStorage.setItem(key, JSON.stringify(value));
+      return true;
+    } catch (e) {
+      console.warn('ar.js: storage error', e);
+      return false;
+    }
+  }
+
+  /**
+   * Камера. Первый запрос — прямо в нажатии «НАВЕСТИСЬ»: задняя камера, а главная камера прошлого входа — пожеланием
+   * (ideal): если её номер устройства устарел, браузер возьмёт заднюю сам. Когда разрешение есть, метки камер видны:
+   * открыта не главная задняя (pickPrimaryBackCamera) — она открывается вместо неё. Метки незнакомого вида — выбор не
+   * трогается. Что открыто и почему — cameraInfo (getCamera).
+   */
+  async function startCamera(session) {
+    var info = { rule: 'главная задняя — наименьший номер в метке «camera N, facing back»', firstLabel: '', choice: null,
+      reason: '', candidates: [], reopened: false };
+    cameraInfo = info;
+    try {
+      var saved = readJsonStore(CAMERA_STORE_KEY);
+      var first = { facingMode: 'environment' };
+      if (saved && typeof saved.deviceId === 'string' && saved.deviceId) first.deviceId = { ideal: saved.deviceId };
+      var stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraints(first), audio: false });
       if (session !== arSession || !active) {
         // из AR вышли, пока браузер спрашивал о камере: поток этому входу уже не нужен
-        stream.getTracks().forEach(function (t) { t.stop(); });
+        stopStream(stream);
         return;
+      }
+      info.firstLabel = (videoTrack(stream) || {}).label || '';
+      var pick = pickPrimaryBackCamera(await listCameras());
+      if (session !== arSession || !active) { stopStream(stream); return; }
+      info.reason = pick.reason;
+      info.candidates = pick.candidates.map(function (c) { return c.label; });
+      if (pick.device) {
+        info.choice = pick.device.label;
+        var curId = trackSettings(videoTrack(stream)).deviceId;
+        var same = (curId && curId === pick.device.deviceId) || (!curId && info.firstLabel === pick.device.label);
+        if (!same) {
+          // две камеры сразу телефон может не открыть: сначала закрыть нынешнюю
+          stopStream(stream);
+          var better = await openVideo({ deviceId: { exact: pick.device.deviceId } });
+          if (!better) {
+            info.reason += '; главная не открылась — снова камера браузера';
+            better = await openVideo(first);
+          } else {
+            info.reopened = true;
+          }
+          if (session !== arSession || !active) { stopStream(better); return; }
+          if (!better) throw new Error('камера не открылась повторно');
+          stream = better;
+        }
+        if (pick.device.deviceId) writeJsonStore(CAMERA_STORE_KEY, { deviceId: pick.device.deviceId, label: pick.device.label });
       }
       cameraStream = stream;
       elVideo.srcObject = cameraStream;
       await elVideo.play();
+      if (session === arSession && active) onCameraReady();
     } catch (e) {
       if (session !== arSession || !active) return;
       console.error('ar.js: camera error', e);
@@ -380,12 +521,104 @@
     if (session === arSession && active && calibState === 'calibrating') updateCalibButtons();
   }
 
+  /** Камера работает: её метка, настройки и возможности — в cameraInfo. */
+  function onCameraReady() {
+    var track = videoTrack(cameraStream);
+    var st = trackSettings(track);
+    var cap = trackCapabilities(track);
+    if (cameraInfo) {
+      cameraInfo.label = (track && track.label) || '';
+      cameraInfo.settings = { width: st.width, height: st.height, frameRate: st.frameRate, zoom: st.zoom,
+        facingMode: st.facingMode };
+      cameraInfo.capabilities = {
+        zoom: cap.zoom ? { min: cap.zoom.min, max: cap.zoom.max, step: cap.zoom.step } : null,
+        torch: cap.torch === true,
+        focusDistance: cap.focusDistance ? { min: cap.focusDistance.min, max: cap.focusDistance.max } : null,
+        focusMode: cap.focusMode || null,
+        width: cap.width ? cap.width.max : null,
+        height: cap.height ? cap.height.max : null
+      };
+    }
+  }
+
   function stopCamera() {
     if (cameraStream) {
-      cameraStream.getTracks().forEach(function (t) { t.stop(); });
+      stopStream(cameraStream);
       cameraStream = null;
     }
     if (elVideo) elVideo.srcObject = null;
+  }
+
+  /* ==========================================================================
+     Угол обзора камеры: сохранённый для этой камеры (поле source — откуда он) или обычный DEFAULT_FOV_LONG_DEG
+     ========================================================================== */
+  function streamSize() {
+    return { w: elVideo ? elVideo.videoWidth : 0, h: elVideo ? elVideo.videoHeight : 0 };
+  }
+
+  function cameraLabel() {
+    var t = videoTrack(cameraStream);
+    return (t && t.label) || '';
+  }
+
+  /** Ключ хранения угла: метка камеры и размер кадра потока (длинная × короткая); null — кадра ещё нет. */
+  function fovKey() {
+    var s = streamSize();
+    if (!(s.w > 0 && s.h > 0)) return null;
+    return (cameraLabel() || 'камера') + '|' + Math.max(s.w, s.h) + 'x' + Math.min(s.w, s.h);
+  }
+
+  function readFovStore() {
+    if (fovStoreCache) return fovStoreCache;
+    var out = {};
+    var o = readJsonStore(FOV_STORE_KEY);
+    if (o) {
+      Object.keys(o).forEach(function (k) {
+        var e = o[k];
+        if (e && isFinite(e.fov) && e.fov >= FOV_MIN_DEG && e.fov <= FOV_MAX_DEG) out[k] = e;
+      });
+    }
+    fovStoreCache = out;
+    return out;
+  }
+
+  function writeFovStore(store) {
+    fovStoreCache = store;
+    return writeJsonStore(FOV_STORE_KEY, store);
+  }
+
+  /** Сохранённый угол этой камеры: { fov, source, at, … } или null. */
+  function storedFov() {
+    var k = fovKey();
+    return k ? (readFovStore()[k] || null) : null;
+  }
+
+  /**
+   * Записать угол обзора камеры по её ключу. source — откуда угол: 'auto' (самокалибровка по видео и гироскопу),
+   * 'exif', 'webxr', 'user' и т. п.; extra — что ещё сохранить (разброс, число замеров). В коде сайта источников угла
+   * пока нет (путь выбирает владелец), запись — для них. fov вне FOV_MIN_DEG…FOV_MAX_DEG не записывается. Хранилища
+   * нет — угол действует, пока открыта страница.
+   */
+  function storeCameraFov(key, fov, source, extra) {
+    if (!key || !(fov >= FOV_MIN_DEG && fov <= FOV_MAX_DEG)) return false;
+    var store = Object.assign({}, readFovStore());
+    store[key] = Object.assign({ fov: Math.round(fov * 100) / 100, source: String(source || 'user'),
+      at: new Date().toISOString() }, extra || {});
+    writeFovStore(store);
+    return true;
+  }
+
+  function forgetCameraFov(key) {
+    if (!key) return;
+    var store = Object.assign({}, readFovStore());
+    delete store[key];
+    writeFovStore(store);
+  }
+
+  /** Угол обзора по длинной стороне кадра потока, которым сейчас считаются метки и линии. */
+  function currentFovLongDeg() {
+    var u = storedFov();
+    return u ? u.fov : DEFAULT_FOV_LONG_DEG;
   }
 
   /* ==========================================================================
@@ -1333,8 +1566,9 @@
         orientationMatrix: orientationMatrix,
         mode: state,
         focusedId: focusedNoradId,
-        // камера: угол обзора по длинной стороне кадра и размер кадра потока сейчас (0 — ещё неизвестен)
-        fovLongDeg: DEFAULT_FOV_LONG_DEG,
+        // камера: угол обзора по длинной стороне кадра (сохранённый для этой камеры или обычный) и размер кадра потока
+        // сейчас (0 — ещё неизвестен)
+        fovLongDeg: currentFovLongDeg(),
         streamWidth: elVideo ? elVideo.videoWidth : 0,
         streamHeight: elVideo ? elVideo.videoHeight : 0,
         // набор AR: по месту спутника в нём выбирается цвет — один у метки и у линии
@@ -1672,6 +1906,9 @@
     lastLiveDeltaAt = 0;
     if (elCalibDelta) elCalibDelta.hidden = true;
     if (elCalibLandmarkRow) elCalibLandmarkRow.hidden = true;
+    // углы камер читаются из хранилища заново
+    fovStoreCache = null;
+    cameraInfo = null;
 
     if (currentNoradIds.length === 1) {
       focusedNoradId = currentNoradIds[0];
@@ -1784,12 +2021,20 @@
     // только для чтения: выбранный ориентир (копия) и где после калибровки по нему рисуется его метка
     getLandmark: function () { return landmark ? JSON.parse(JSON.stringify(landmark)) : null; },
     getLandmarkFix: function () { return landmarkFix ? Object.assign({}, landmarkFix) : null; },
-    // только для чтения: модель камеры — угол обзора по длинной стороне кадра и размер кадра потока
+    // только для чтения: модель камеры — угол обзора по длинной стороне кадра (сохранённый для камеры или обычный) и
+    // откуда он (fovSource), размер кадра потока; какая камера открыта и почему (choice)
     getCamera: function () {
+      var u = storedFov();
       return {
-        fovLongDeg: DEFAULT_FOV_LONG_DEG,
+        fovLongDeg: currentFovLongDeg(),
+        fovDefaultDeg: DEFAULT_FOV_LONG_DEG,
+        fovSource: u ? (u.source || 'user') : 'default',
+        fovStored: u ? Object.assign({}, u) : null,
+        fovKey: fovKey(),
         streamWidth: elVideo ? elVideo.videoWidth : 0,
-        streamHeight: elVideo ? elVideo.videoHeight : 0
+        streamHeight: elVideo ? elVideo.videoHeight : 0,
+        label: cameraLabel(),
+        choice: cameraInfo ? JSON.parse(JSON.stringify(cameraInfo)) : null
       };
     }
   };
