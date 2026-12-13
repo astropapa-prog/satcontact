@@ -1546,13 +1546,17 @@ body {
   z-index: 20;
   background: rgba(0, 0, 0, 0.6);
   backdrop-filter: blur(8px);
-  padding: 16px 24px;
-  padding-bottom: calc(16px + var(--safe-bottom));
+  padding: 10px 12px;
+  padding-bottom: calc(10px + var(--safe-bottom));
   border-radius: 16px 16px 0 0;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 12px;
+  gap: 6px;
+  /* Панель не заходит выше середины экрана: там прицел калибровки (центр кадра). Лишнее — прокруткой внутри. */
+  box-sizing: border-box;
+  max-height: calc(50% - 40px);
+  overflow-y: auto;
   pointer-events: auto;
   text-align: center;
 }
@@ -1561,9 +1565,14 @@ body {
   display: none !important;
 }
 
+/* Цель выбрана — заголовок-вопрос больше не нужен, место — прицелу */
+.ar-view__calib-panel:has(.ar-view__calib-target.selected) .ar-view__calib-panel-text {
+  display: none;
+}
+
 .ar-view__calib-panel-text {
   margin: 0;
-  font-size: 1.125rem;
+  font-size: 1rem;
   font-family: var(--font-sans);
   color: rgba(255, 255, 255, 0.9);
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
@@ -1572,11 +1581,11 @@ body {
 
 .ar-view__calib-panel-warn {
   margin: 0;
-  font-size: 0.8125rem;
+  font-size: 0.75rem;
   font-family: var(--font-sans);
   color: #ffd54f;
-  max-width: 280px;
-  line-height: 1.4;
+  max-width: 100%;
+  line-height: 1.3;
 }
 
 .ar-view__calib-panel-warn[hidden] {
@@ -1587,6 +1596,9 @@ body {
   display: flex;
   gap: 12px;
   width: 100%;
+  /* при прокрутке панели «Зафиксировать» остаётся видна */
+  position: sticky;
+  bottom: 0;
 }
 
 .ar-view__calib-actions > button {
@@ -1608,11 +1620,11 @@ body {
 /* Пояснение без тревоги: калибровать можно (например, работает лента без компаса) */
 .ar-view__calib-panel-note {
   margin: 0;
-  font-size: 0.8125rem;
+  font-size: 0.75rem;
   font-family: var(--font-sans);
   color: rgba(255, 255, 255, 0.75);
-  max-width: 300px;
-  line-height: 1.4;
+  max-width: 100%;
+  line-height: 1.3;
 }
 
 .ar-view__calib-panel-note[hidden] {
@@ -1677,7 +1689,7 @@ body {
 }
 
 .ar-view__calib-target {
-  padding: 10px 16px;
+  padding: 8px 10px;
   font-size: 0.875rem;
   font-family: var(--font-sans);
   color: rgba(255, 255, 255, 0.9);
@@ -1710,7 +1722,7 @@ body {
 
 /* --- Кнопка «Зафиксировать» --- */
 .ar-view__calib-fix-btn {
-  padding: 14px 36px;
+  padding: 11px 24px;
   font-size: 1rem;
   font-family: var(--font-sans);
   font-weight: 600;
@@ -1721,7 +1733,7 @@ body {
   cursor: pointer;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
   transition: background 0.2s, opacity 0.2s;
-  margin-top: 8px;
+  margin-top: 0;
 }
 
 .ar-view__calib-fix-btn:hover,
