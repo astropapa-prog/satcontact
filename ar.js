@@ -62,12 +62,6 @@
   let elCalibDelta;                 // живая разность «азимут цели − курс камеры» до «Зафиксировать»
   let elCalibLandmarkRow, elCalibLandmarkInfo, elCalibLandmarkWarn, elCalibLandmarkEdit, elCalibLandmarkSteer;
   let elRecalibBtn;
-  // замер угла камеры (5-11): метка угла и «Замерить» в правой колонке, подсказка под ними, карточка угла, экран замера
-  let elFovBlock, elFovLabel, elMeasureBtn, elFovNote;
-  let elFovCard, elFovCardText, elFovCardCamera, elFovCardMsg, elFovCardActions, elFovRemeasure, elFovReset, elFovClose;
-  let elFovConfirm, elFovConfirmText, elFovResetYes, elFovResetNo;
-  let elMeasure, elMeasureTitle, elMeasureText, elMeasureStatus, elMeasureHold, elMeasureGauge, elMeasureGaugeBand;
-  let elMeasureGaugeMark, elMeasureHint, elMeasureCancel, elMeasureClose;
   let elArGpsIndicator, elArGpsCoords, elArGpsSrc, elArGpsAge, elArGpsNetBtn;
   let magnifierButtons = [];        // кнопка лупы в панели калибровки
 
@@ -91,9 +85,6 @@
   let cameraInfo = null;            // какая камера открыта и почему (для журнала: getCamera)
   let fovStore = null;              // хранение углов камер: обе копии, общий документ, что восстановлено (loadFovStore)
   let magnifier = 1;                // ступень лупы
-  let measureRun = null;            // идущий замер угла: { run — start() модуля 5-11, session — номер входа, panel — была ли видна панель калибровки }
-  let measureEntry = null;          // этот вход: { noteDecided — подсказка под «Замерить» уже решена }
-  let measureNoteTimerId = null;
   // Зум камеры: есть ли он, исходное значение (вид «1×»), предел, последнее запрошенное; screen — увеличение на экране
   let zoomState = { supported: false, base: 1, max: 1, requested: 1, screen: 1 };
 
@@ -2361,6 +2352,17 @@
      Не удался — одно напоминание под «Замерить» при следующем входе. Камера сменилась (другой ключ, угол для неё не
      измерен) — метка оранжевая и одна подсказка. Угол прежней камеры не стирается. «Отмена» — ничего не пишется.
      ========================================================================== */
+  // элементы: метка угла и «Замерить» в правой колонке, подсказка под ними, карточка угла, экран замера (cacheDom);
+  // объявлены здесь, а не в начале файла: строки до computeOrientationMatrix не сдвигаются (эталоны приборов SatView
+  // печатают её место в файле — tools/stage5/sv-checks/compare_ref.sh)
+  let elFovBlock, elFovLabel, elMeasureBtn, elFovNote;
+  let elFovCard, elFovCardText, elFovCardCamera, elFovCardMsg, elFovCardActions, elFovRemeasure, elFovReset, elFovClose;
+  let elFovConfirm, elFovConfirmText, elFovResetYes, elFovResetNo;
+  let elMeasure, elMeasureTitle, elMeasureText, elMeasureStatus, elMeasureHold, elMeasureGauge, elMeasureGaugeBand;
+  let elMeasureGaugeMark, elMeasureHint, elMeasureCancel, elMeasureClose;
+  let measureRun = null;            // идущий замер угла: { run — start() модуля 5-11, session — номер входа, panel — была ли видна панель калибровки }
+  let measureEntry = null;          // этот вход: { noteDecided — подсказка под «Замерить» уже решена }
+  let measureNoteTimerId = null;
   const FOV_REMIND_KEY = 'satcontact_ar_fov_remind';   // '1' — замер не удался: напомнить при следующем входе (один раз)
   const FOV_HINTED_KEY = 'satcontact_ar_fov_hinted';   // ключи камер, о смене на которые уже подсказано: ["ключ", …]
   const FOV_NOTE_MS = 30000;                           // подсказка под «Замерить» видна столько (или до нажатия)
