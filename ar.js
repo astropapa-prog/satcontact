@@ -28,6 +28,10 @@
   // «camera2 N, …»), «Camera N, Facing back, Orientation 90» (Firefox). Метки другого вида — выбор не трогается.
   const BACK_CAMERA_LABEL_RE = /^camera2?\s*(\d+),\s*facing back(?:,\s*orientation\s*\d+)?$/i;
   const CAMERA_STORE_KEY = 'satcontact_ar_camera';   // главная задняя камера прошлого входа: { deviceId, label }
+  // Лупа на время калибровки: ступени увеличения. Зум самой камеры — не больше CAMERA_ZOOM_MAX (на Samsung с 3× телефон
+  // может переключить объектив, и центр кадра сдвинется), остальное — увеличение картинки на экране вокруг центра.
+  const MAGNIFIER_STEPS = [1, 2, 4];
+  const CAMERA_ZOOM_MAX = 2;
   const CELESTIAL_ELEVATION_THRESHOLD = 1;
   const CELESTIAL_AVAILABILITY_INTERVAL_MS = 10000;
   const ABSOLUTE_FEED_WAIT_MS = 3000;   // сколько ждать углов от ленты с компасом, прежде чем взять обычную
@@ -55,6 +59,7 @@
   let elCalibLandmarkRow, elCalibLandmarkInfo, elCalibLandmarkWarn, elCalibLandmarkEdit, elCalibLandmarkSteer;
   let elRecalibBtn;
   let elArGpsIndicator, elArGpsCoords, elArGpsSrc, elArGpsAge, elArGpsNetBtn;
+  let magnifierButtons = [];        // кнопка лупы в панели калибровки
 
   /* ====== Состояние ====== */
   let active = false;
@@ -72,9 +77,12 @@
   let showAllActive = false;
   let cameraStream = null;
 
-  /* ====== Камера: выбор, угол обзора ====== */
+  /* ====== Камера: выбор, угол обзора, лупа ====== */
   let cameraInfo = null;            // какая камера открыта и почему (для журнала: getCamera)
   let fovStoreCache = null;         // углы камер из хранилища: { ключ камеры → { fov, source, at, … } }
+  let magnifier = 1;                // ступень лупы
+  // Зум камеры: есть ли он, исходное значение (вид «1×»), предел, последнее запрошенное; screen — увеличение на экране
+  let zoomState = { supported: false, base: 1, max: 1, requested: 1, screen: 1 };
 
   /* ====== Сенсоры ====== */
   // feed — какая лента ориентации даёт углы: 'absolute' (с компасом), 'relative' (обычная) или null (углов ещё нет)
@@ -521,7 +529,7 @@
     if (session === arSession && active && calibState === 'calibrating') updateCalibButtons();
   }
 
-  /** Камера работает: её метка, настройки и возможности — в cameraInfo. */
+  /** Камера работает: её метка, настройки и возможности — в cameraInfo; зум камеры — для лупы. */
   function onCameraReady() {
     var track = videoTrack(cameraStream);
     var st = trackSettings(track);
@@ -539,6 +547,12 @@
         height: cap.height ? cap.height.max : null
       };
     }
+    var base = st.zoom > 0 ? st.zoom : 1;
+    zoomState = {
+      supported: !!(cap.zoom && cap.zoom.max > base && track && typeof track.applyConstraints === 'function'),
+      base: base, max: cap.zoom && cap.zoom.max > 0 ? cap.zoom.max : base, requested: base, screen: 1
+    };
+    setMagnifier(1);
   }
 
   function stopCamera() {
@@ -546,7 +560,11 @@
       stopStream(cameraStream);
       cameraStream = null;
     }
-    if (elVideo) elVideo.srcObject = null;
+    if (elVideo) {
+      elVideo.srcObject = null;
+      elVideo.style.transform = '';
+    }
+    zoomState = { supported: false, base: 1, max: 1, requested: 1, screen: 1 };
   }
 
   /* ==========================================================================
@@ -619,6 +637,56 @@
   function currentFovLongDeg() {
     var u = storedFov();
     return u ? u.fov : DEFAULT_FOV_LONG_DEG;
+  }
+
+  /* ==========================================================================
+     Лупа на время калибровки: зум камеры (если он есть, до CAMERA_ZOOM_MAX) и увеличение картинки на экране вокруг
+     центра. Курс калибровки от лупы не зависит: центр кадра и датчики те же. Метки и линии, если они видны при лупе,
+     считаются с фокусом × увеличение (currentZoom).
+     ========================================================================== */
+  function setMagnifier(k) {
+    magnifier = MAGNIFIER_STEPS.indexOf(k) >= 0 ? k : 1;
+    var cam = 1;
+    if (zoomState.supported) cam = Math.max(1, Math.min(magnifier, CAMERA_ZOOM_MAX, zoomState.max / zoomState.base));
+    zoomState.screen = magnifier / cam;
+    setCameraZoom(zoomState.base * cam);
+    if (elVideo) elVideo.style.transform = zoomState.screen > 1 ? 'scale(' + zoomState.screen + ')' : '';
+    magnifierButtons.forEach(function (btn) {
+      btn.textContent = '🔍 ' + magnifier + '×';
+      btn.classList.toggle('active', magnifier > 1);
+    });
+  }
+
+  function setCameraZoom(z) {
+    if (!zoomState.supported) return;
+    var track = videoTrack(cameraStream);
+    if (!track || Math.abs(z - zoomState.requested) < 1e-6) return;
+    zoomState.requested = z;
+    var session = arSession;
+    Promise.resolve().then(function () { return track.applyConstraints({ advanced: [{ zoom: z }] }); }).catch(function (e) {
+      console.warn('ar.js: camera zoom error', e);
+      if (session !== arSession || !active) return;
+      // зум камеры не вышел — лупа дальше только увеличивает картинку на экране
+      zoomState.supported = false;
+      zoomState.requested = zoomState.base;
+      setMagnifier(magnifier);
+    });
+  }
+
+  /** Во сколько раз картинка на экране крупнее обычной: зум камеры (по настройкам дорожки) × увеличение на экране. */
+  function currentZoom() {
+    var cam = 1;
+    if (zoomState.supported) {
+      // настройка дорожки меняется, когда камера приняла зум: до того картинка ещё прежняя
+      var z = trackSettings(videoTrack(cameraStream)).zoom;
+      if (z > 0 && zoomState.base > 0) cam = z / zoomState.base;
+    }
+    return cam * (zoomState.screen || 1);
+  }
+
+  function onMagnifierClick() {
+    var i = MAGNIFIER_STEPS.indexOf(magnifier);
+    setMagnifier(MAGNIFIER_STEPS[(i + 1) % MAGNIFIER_STEPS.length]);
   }
 
   /* ==========================================================================
@@ -1062,6 +1130,7 @@
 
     refreshOrientationMatrix();
     clearCelestialAvailTimer();
+    setMagnifier(1);                // после «Зафиксировать» вид обычный
     enterRendering();
   }
 
@@ -1345,6 +1414,7 @@
     calibState = 'calibrating';
     selectedCalibTarget = null;
     landmarkFix = null;
+    setMagnifier(1);
     updateCalibCrosshair();
     showCalibPanel(true);
     updateCalibTargetsAvailability();
@@ -1567,10 +1637,11 @@
         mode: state,
         focusedId: focusedNoradId,
         // камера: угол обзора по длинной стороне кадра (сохранённый для этой камеры или обычный) и размер кадра потока
-        // сейчас (0 — ещё неизвестен)
+        // сейчас (0 — ещё неизвестен); zoom — во сколько раз картинка крупнее обычной (лупа)
         fovLongDeg: currentFovLongDeg(),
         streamWidth: elVideo ? elVideo.videoWidth : 0,
         streamHeight: elVideo ? elVideo.videoHeight : 0,
+        zoom: currentZoom(),
         // набор AR: по месту спутника в нём выбирается цвет — один у метки и у линии
         noradIds: currentNoradIds,
         // метка ориентира после калибровки по нему: видно, легла ли она на предмет
@@ -1791,6 +1862,7 @@
     if (elCalibLandmarkEdit) elCalibLandmarkEdit.addEventListener('click', onLandmarkEditClick);
     if (elCalibLandmarkSteer) elCalibLandmarkSteer.addEventListener('click', onLandmarkSteerClick);
     if (elArGpsNetBtn) elArGpsNetBtn.addEventListener('click', onArNetworkBtnClick);
+    magnifierButtons.forEach(function (btn) { btn.addEventListener('click', onMagnifierClick); });
   }
 
   function onLandmarkEditClick() { openPicker('pick'); }
@@ -1808,6 +1880,7 @@
     if (elCalibLandmarkEdit) elCalibLandmarkEdit.removeEventListener('click', onLandmarkEditClick);
     if (elCalibLandmarkSteer) elCalibLandmarkSteer.removeEventListener('click', onLandmarkSteerClick);
     if (elArGpsNetBtn) elArGpsNetBtn.removeEventListener('click', onArNetworkBtnClick);
+    magnifierButtons.forEach(function (btn) { btn.removeEventListener('click', onMagnifierClick); });
   }
 
   /* ==========================================================================
@@ -1851,6 +1924,7 @@
     elArGpsSrc = document.getElementById('arGpsSrc');
     elArGpsAge = document.getElementById('arGpsAge');
     elArGpsNetBtn = document.getElementById('arGpsNetBtn');
+    magnifierButtons = [document.getElementById('arCalibZoomBtn')].filter(Boolean);
   }
 
   function startRendering() {
@@ -1906,9 +1980,11 @@
     lastLiveDeltaAt = 0;
     if (elCalibDelta) elCalibDelta.hidden = true;
     if (elCalibLandmarkRow) elCalibLandmarkRow.hidden = true;
-    // углы камер читаются из хранилища заново
+    // лупа прошлого входа не остаётся; углы камер читаются из хранилища заново
     fovStoreCache = null;
     cameraInfo = null;
+    zoomState = { supported: false, base: 1, max: 1, requested: 1, screen: 1 };
+    setMagnifier(1);
 
     if (currentNoradIds.length === 1) {
       focusedNoradId = currentNoradIds[0];
@@ -1969,6 +2045,7 @@
     active = false;
     if (slowLoopId) { clearInterval(slowLoopId); slowLoopId = null; }
     if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+    magnifier = 1;
     stopTrajectoryTimer();
     clearCelestialAvailTimer();
     if (arNetBtnFeedbackTimerId) { clearTimeout(arNetBtnFeedbackTimerId); arNetBtnFeedbackTimerId = null; }
@@ -2022,9 +2099,14 @@
     getLandmark: function () { return landmark ? JSON.parse(JSON.stringify(landmark)) : null; },
     getLandmarkFix: function () { return landmarkFix ? Object.assign({}, landmarkFix) : null; },
     // только для чтения: модель камеры — угол обзора по длинной стороне кадра (сохранённый для камеры или обычный) и
-    // откуда он (fovSource), размер кадра потока; какая камера открыта и почему (choice)
+    // откуда он (fovSource), размер кадра потока; какая камера открыта и почему (choice); лупа (zoom)
     getCamera: function () {
       var u = storedFov();
+      var cz = 1;
+      if (zoomState.supported) {
+        var z = trackSettings(videoTrack(cameraStream)).zoom;
+        if (z > 0 && zoomState.base > 0) cz = z / zoomState.base;
+      }
       return {
         fovLongDeg: currentFovLongDeg(),
         fovDefaultDeg: DEFAULT_FOV_LONG_DEG,
@@ -2034,7 +2116,9 @@
         streamWidth: elVideo ? elVideo.videoWidth : 0,
         streamHeight: elVideo ? elVideo.videoHeight : 0,
         label: cameraLabel(),
-        choice: cameraInfo ? JSON.parse(JSON.stringify(cameraInfo)) : null
+        choice: cameraInfo ? JSON.parse(JSON.stringify(cameraInfo)) : null,
+        zoom: { magnifier: magnifier, camera: cz, screen: zoomState.screen || 1, total: currentZoom(),
+          cameraZoomSupported: zoomState.supported, cameraZoomMax: zoomState.max, cameraZoomLimit: CAMERA_ZOOM_MAX }
       };
     }
   };

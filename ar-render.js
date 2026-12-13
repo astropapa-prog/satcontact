@@ -777,7 +777,9 @@
 
     // Фокус считается заново в каждом кадре — по нынешним размерам холста и видеопотока:
     // смена размера окна или потока сразу попадает и в метки, и в линии.
-    var focalPx = computeFocalPx(width, height, params.streamWidth, params.streamHeight, params.fovLongDeg);
+    // zoom — во сколько раз картинка сейчас крупнее обычной (лупа: зум камеры × увеличение на экране): фокус × zoom.
+    var zoom = params.zoom > 0 && isFinite(params.zoom) ? params.zoom : 1;
+    var focalPx = computeFocalPx(width, height, params.streamWidth, params.streamHeight, params.fovLongDeg) * zoom;
     if (!(focalPx > 0) || !isFinite(focalPx)) return;
     lastFocalPx = focalPx;
 

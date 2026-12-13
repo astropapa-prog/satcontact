@@ -1293,6 +1293,8 @@ body {
   height: 100%;
   object-fit: cover;
   z-index: 0;
+  /* лупа калибровки увеличивает картинку вокруг центра экрана (ar.js, setMagnifier) */
+  transform-origin: 50% 50%;
 }
 
 .ar-view__canvas-gl {
@@ -1745,6 +1747,28 @@ body {
 .ar-view__calib-fix-btn:disabled {
   opacity: 0.4;
   pointer-events: none;
+}
+
+/* --- Лупа на время калибровки: «🔍 1×» → 2× → 4× --- */
+.ar-view__calib-actions > .ar-view__zoom-btn {
+  flex: 0 0 auto;
+}
+
+.ar-view__zoom-btn {
+  padding: 11px 12px;
+  font-size: 0.9375rem;
+  font-family: var(--font-sans);
+  color: rgba(255, 255, 255, 0.95);
+  background: rgba(0, 0, 0, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ar-view__zoom-btn.active {
+  background: rgba(82, 136, 193, 0.45);
+  border-color: var(--accent);
 }
 
 /* --- Кнопка рекалибровки (RENDERING) --- */

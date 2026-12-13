@@ -208,6 +208,8 @@
         <p id="arCalibSensorStatus" class="ar-view__calib-sensor-status">Ожидание GPS&#8230;</p>
         <p id="arCalibFeedNote" class="ar-view__calib-panel-note" hidden>Компас не отвечает — направление держит гироскоп. Если метки уплывут, откалибруйте заново.</p>
         <div class="ar-view__calib-actions">
+          <!-- Лупа на время калибровки: 1× → 2× → 4× (зум камеры до 2×, дальше — увеличение на экране) -->
+          <button type="button" id="arCalibZoomBtn" class="ar-view__zoom-btn" aria-label="Лупа">&#128269; 1&#215;</button>
           <button type="button" id="arCalibFixBtn" class="ar-view__calib-fix-btn" disabled>Зафиксировать</button>
         </div>
       </div>
