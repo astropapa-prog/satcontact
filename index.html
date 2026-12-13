@@ -219,6 +219,50 @@
         <button type="button" id="arSoundToggle" class="ar-view__sound-btn" aria-label="Звук">&#128264;</button>
       </div>
 
+      <!-- Замер угла обзора камеры (задача 5-11), правая колонка, под шапкой: метка угла (оранжевая — не замерен,
+           зелёная — замерен; нажатие — карточка угла) и «Замерить»; под ними — одна подсказка, если нужна. -->
+      <div id="arFovBlock" class="ar-view__fov">
+        <button type="button" id="arFovLabel" class="ar-view__fov-label ar-view__fov-label--default">Угол 67,5°</button>
+        <button type="button" id="arMeasureBtn" class="ar-view__measure-btn">Замерить</button>
+        <p id="arFovNote" class="ar-view__fov-note" hidden></p>
+      </div>
+
+      <!-- Карточка угла: какой угол и откуда, «Перемерить», «Сбросить» (с вопросом) -->
+      <div id="arFovCard" class="ar-view__fov-card" hidden>
+        <p id="arFovCardText" class="ar-view__fov-card-text"></p>
+        <p id="arFovCardCamera" class="ar-view__fov-card-note"></p>
+        <p id="arFovCardMsg" class="ar-view__fov-card-msg" hidden></p>
+        <div id="arFovCardActions" class="ar-view__fov-card-actions">
+          <button type="button" id="arFovRemeasure" class="ar-view__fov-card-btn ar-view__fov-card-btn--main">Перемерить</button>
+          <button type="button" id="arFovReset" class="ar-view__fov-card-btn">Сбросить</button>
+          <button type="button" id="arFovClose" class="ar-view__fov-card-btn">Закрыть</button>
+        </div>
+        <div id="arFovConfirm" class="ar-view__fov-card-confirm" hidden>
+          <p id="arFovConfirmText" class="ar-view__fov-card-text"></p>
+          <div class="ar-view__fov-card-actions">
+            <button type="button" id="arFovResetYes" class="ar-view__fov-card-btn ar-view__fov-card-btn--danger">Сбросить</button>
+            <button type="button" id="arFovResetNo" class="ar-view__fov-card-btn">Нет</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Экран замера: что делать, сколько повёрнуто, «Отмена»; середина кадра (прицел) открыта -->
+      <div id="arMeasure" class="ar-measure" hidden>
+        <p id="arMeasureTitle" class="ar-measure__title"></p>
+        <p id="arMeasureText" class="ar-measure__text"></p>
+        <div id="arMeasureGauge" class="ar-measure__gauge" hidden>
+          <div id="arMeasureGaugeBand" class="ar-measure__gauge-band"></div>
+          <div id="arMeasureGaugeMark" class="ar-measure__gauge-mark"></div>
+        </div>
+        <p id="arMeasureStatus" class="ar-measure__status"></p>
+        <div class="ar-measure__hold"><div id="arMeasureHold" class="ar-measure__hold-bar"></div></div>
+        <p id="arMeasureHint" class="ar-measure__hint" hidden></p>
+        <div class="ar-measure__actions">
+          <button type="button" id="arMeasureCancel" class="ar-measure__btn">Отмена</button>
+          <button type="button" id="arMeasureClose" class="ar-measure__btn" hidden>Понятно</button>
+        </div>
+      </div>
+
       <div id="arHud" class="ar-view__hud">
         <div class="gps-status gps-status--ar" id="arGpsStatusRow">
           <span class="gps-status__indicator" id="arGpsIndicator">🔴 ВЫКЛ</span>
@@ -343,6 +387,7 @@
   <script src="map.js"></script>
   <script src="map-render.js"></script>
   <script src="ar-render.js"></script>
+  <script src="camera-calib.js"></script>
   <script src="ar.js"></script>
   <script src="lib/aws4fetch.min.js"></script>
   <script src="news.js"></script>

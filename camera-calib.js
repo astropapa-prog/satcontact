@@ -1,29 +1,31 @@
 /**
- * SatContact — замер угла обзора камеры: самокалибровка по видео и гироскопу с подсказками (задача 5-11, этап 1).
+ * SatContact — замер угла обзора камеры: самокалибровка по видео и гироскопу с подсказками (задача 5-11).
  *
  * Как меряется. Телефон неподвижен — снимок A и ориентация; человек по подсказке поворачивает телефон на 15–30° и
  * замирает — снимок B. Поворот между снимками даёт лента ориентации без компаса (событие deviceorientation,
  * absolute: false); сдвиг картинки — сравнение участков кадра. Поворот известен, неизвестен один фокус: перебором фокуса
  * ищется тот, при котором участки кадра A, перенесённые моделью камеры, совпадают с кадром B; затем у каждого участка —
  * своё смещение с долей пикселя и свой фокус (estimateFocalPx из ar-render.js, задача 5-10); участки, которые с
- * большинством не согласны (машина, облако, блик, близкий предмет), отбрасываются; по оставшимся — фокус пары.
- * Маршрут «квадрат»: вбок, вниз, вбок обратно, вверх — 4 пары: повороты по горизонтали (гироскоп) и по вертикали
- * (в покое — по силе тяжести). Итог — среднее и разброс, ожидаемая ошибка метки у края кадра; итог принимается, если она
- * не больше 1° (карточка 5-11, уточнение 3).
+ * большинством не согласны (машина, облако, блик, близкий предмет), отбрасываются; по оставшимся — фокус пары «по
+ * датчику». Вторая оценка — «по картинке»: фокус и поворот по самим точкам (перспектива: края кадра сдвигаются не так, как
+ * середина), она не зависит от масштаба гироскопа; фокус пары — середина между ними, расхождение — в ожидаемую ошибку.
+ * Остаток подгонки «по картинке» велик — в кадре близкие предметы (поворот рукой или телом сдвигает камеру): пара не
+ * считается. Маршрут «квадрат»: вбок, вверх, вбок обратно, вниз — 4 пары. Итог — среднее, разброс и ожидаемая ошибка
+ * метки у края кадра; итог принимается, если она не больше 1° (карточка 5-11, уточнение 3).
  *
- * Камеру модуль сам не открывает и настроек потока не меняет (карточка 5-11, уточнение 2): поток — только от функции AR
- * задачи 5-10 (window.SatContactCamera: open(), keyOf(stream, video), currentKey()); зум камеры — 1; ключ камеры (метка +
- * размер потока) сверяется на каждом кадре и в конце — с ключом AR. Своего хранения нет (уточнение 1): угол и разброс
- * отдаются наружу, записывает их хранение 5-10.
+ * Камеру модуль сам не открывает и настроек потока не меняет (карточка 5-11, уточнение 2): поток — от AR (start({ stream,
+ * video })) или функцией AR задачи 5-10 (window.SatContactCamera: open(), keyOf(stream, video), currentKey()); зум камеры —
+ * 1; ключ камеры (метка + размер потока) сверяется на каждом кадре и в конце — с ключом AR. Своего хранения нет
+ * (уточнение 1): угол и разброс отдаются наружу, записывает их AR в хранение 5-10.
  *
  * Наружу — window.SatContactCameraCalib: чистые функции расчёта, логика шагов (createSession) и обвязка для браузера
- * (start). Этап 1: файл к сайту не подключён (его нет в index.html и в PRECACHE_URLS).
+ * (start). Кнопка «Замерить» и запись угла — в ar.js (этап 2).
  */
 (function () {
   'use strict';
 
   var DEG = Math.PI / 180;
-  var VERSION = '5-11.1';
+  var VERSION = '5-11.2';
 
   /* ==========================================================================
      Параметры
@@ -57,6 +59,13 @@
     rmsMaxDeg: 0.4,           // остаток модели на паре (СКО по точкам), в угле: atan(остаток / фокус), °
     perpMaxDeg: 0.5,          // сдвиг поперёк поворота, которого датчик не видел (ложный поворот ленты), °
     skyElDeg: 15,             // участки выше 15° над горизонтом не участвуют (облака плывут)
+    groundElDeg: -8,          // и ниже 8° под горизонтом: земля там ближе 11 м (камера в 1,5 м над ней), при повороте
+                              // рукой камера сдвигается на 3–5 см — близкое смещается иначе, чем далёкое (параллакс)
+    imgRmsMaxPx: 1.0,         // остаток подгонки «чистым поворотом» по картинке (фокус и поворот — по самим кадрам),
+                              // px потока; больше — в кадре близкие предметы (параллакс): пара не считается
+    imgPasses: 3,             // сколько раз переискать участки вокруг предсказания по картинке (matchPair)
+    imgSigmaMin: 0.002,       // разброс ln f оценки по картинке у пары — не меньше 0,2 % (веса в combinePairs)
+    dgiFactor: 0.6,           // доля расхождения фокуса «по датчику» и «по картинке» в ожидаемой ошибке (combinePairs)
     pairOutlier: 0.04,        // пара, чей фокус дальше 4 % от медианы пар, — выброс
     sensorSigmaDeg: 0.1,      // шум поворота между двумя отсчётами ленты (модель для оценки ошибки), °
     edgeMaxDeg: 1.0,          // приём итога: ожидаемая ошибка метки у края кадра (уточнение 3)
@@ -89,7 +98,8 @@
     feedWaitMs: 4000,         // нет ни одного события ленты за это время — «датчики не отвечают»
     hintMs: 25000,            // на шаге дольше — подсказка «не получается?»
     sessionMs: 240000,        // весь замер — не дольше 4 мин
-    ringFrames: 12            // сколько последних кадров держать
+    ringMs: 900,              // кадры для снимка: последние 0,9 с (окно усреднения avgMs — по времени, а не по числу)
+    ringMinDtMs: 20           // не чаще одного кадра в 20 мс (при 30 кадрах/с — каждый, при 60 — через один)
   };
 
   /* ==========================================================================
@@ -98,7 +108,7 @@
   var T = {
     titleAim: 'Замер угла камеры',
     titleMove: 'Шаг {n} из {m}',
-    aim: 'Наведите камеру на дома или деревья вдали, чтобы в кадре был горизонт. Держите телефон вертикально, двумя руками.',
+    aim: 'Наведите камеру на дома или деревья вдали, чтобы в кадре был горизонт. Держите телефон вертикально, двумя руками, и поворачивайте его кистями, а не всем телом.',
     aimHold: 'Хорошо. Замрите на секунду…',
     portrait: 'Держите телефон вертикально.',
     tooHigh: 'Опустите камеру ниже — к горизонту.',
@@ -126,6 +136,7 @@
     pairFewObjects: 'Шаг не засчитан: в кадре мало предметов. Наведите на дома или деревья вдали и повторите.',
     pairNoMatch: 'Шаг не засчитан: картинки до и после поворота не совпали — что-то двигалось или предметы слишком близко. Наведите на дальние неподвижные предметы и повторите.',
     pairSensor: 'Шаг не засчитан: датчик поворота не согласуется с картинкой. Повторите плавнее и ровнее.',
+    pairNear: 'Шаг не засчитан: в кадре близкие предметы. Наведите на дома или деревья дальше 100 м и поворачивайте телефон кистями, а не всем телом.',
     pairSmall: 'Шаг не засчитан: поворот слишком мал. Повторите.',
     hint: 'Не получается? Нужны дома или деревья вдали и дневной свет; держите телефон двумя руками, локти прижмите.',
     done: 'Готово: угол обзора камеры {fov}° (точность у края кадра около ±{e}°).',
@@ -138,6 +149,7 @@
     failFewObjects: 'Замер не удался: в кадре мало предметов (небо, темнота или гладкая стена).',
     failNoMatch: 'Замер не удался: картинки до и после поворота не совпадают — в кадре движение или слишком близкие предметы.',
     failSensor: 'Замер не удался: датчик поворота не согласуется с картинкой.',
+    failNear: 'Замер не удался: в кадре близкие предметы. Нужны дома или деревья дальше 100 м; поворачивайте телефон кистями, а не всем телом.',
     failTimeout: 'Замер не удался за отведённое время.',
     failNoApi: 'Замер угла недоступен: нет функции камеры AR.',
     failNoFocal: 'Замер угла недоступен: нет расчёта фокуса (ar-render.js).',
@@ -231,6 +243,12 @@
   }
   /** Сдвиг середины кадра при повороте Q и фокусе f, px потока. */
   function centerShiftPx(Q, f) { return Q[8] > 0.05 ? f * Math.hypot(Q[2], Q[5]) / Q[8] : Infinity; }
+  /** Высота над горизонтом луча через центр участка t (px потока X, Y) при фокусе f; R — устройство → мир, градусы. */
+  function tileElevation(R, t, f) {
+    var x = t.X / f, y = t.Y / f;
+    var wx = R[0] * x + R[1] * y - R[2], wy = R[3] * x + R[4] * y - R[5], wz = R[6] * x + R[7] * y - R[8];
+    return Math.atan2(wz, Math.hypot(wx, wy)) / DEG;
+  }
 
   /* ==========================================================================
      Кадры: уменьшенный серый кадр, два уровня, участки с рисунком
@@ -423,8 +441,12 @@
     if (rot < P.minPairRotDeg) return fail('small');
     var fLo = opts.fRange[0], fHi = opts.fRange[1];
 
-    // участки с рисунком в кадре A
-    var tiles = A.tiles.filter(function (t) { return t.tex; });
+    // участки с рисунком в кадре A; заведомо небо или ближняя земля при любом фокусе перебора — сразу не участвуют
+    var tiles = A.tiles.filter(function (t) {
+      if (!t.tex) return false;
+      var e1 = tileElevation(RA, t, fLo), e2 = tileElevation(RA, t, fHi);
+      return !(Math.min(e1, e2) > P.skyElDeg || Math.max(e1, e2) < P.groundElDeg);
+    });
     res.nTex = tiles.length;
     if (tiles.length < P.inlierMin) return fail('few');
     var p1 = [], p0 = [];
@@ -454,12 +476,11 @@
     res.coarse = { f: fC, s: sBest, s2: s2, steps: sc.K + 1 };
     if (sBest < P.coarseSMin || sBest - s2 < P.coarseMargin) return fail('nomatch');
 
-    // участки выше P.skyElDeg над горизонтом (облака плывут, небо гладкое) — не участвуют
+    // участки выше P.skyElDeg над горизонтом (облака плывут, небо гладкое) и ниже P.groundElDeg (ближняя земля: при
+    // повороте рукой камера сдвигается, и близкое смещается не так, как далёкое) — не участвуют
     tiles = tiles.filter(function (t) {
-      var x = t.X / fC, y = t.Y / fC;
-      var wx = RA[0] * x + RA[1] * y - RA[2], wy = RA[3] * x + RA[4] * y - RA[5], wz = RA[6] * x + RA[7] * y - RA[8];
-      t.elDeg = Math.atan2(wz, Math.hypot(wx, wy)) / DEG;
-      return t.elDeg <= P.skyElDeg;
+      t.elDeg = tileElevation(RA, t, fC);
+      return t.elDeg <= P.skyElDeg && t.elDeg >= P.groundElDeg;
     });
     res.nGround = tiles.length;
     if (tiles.length < P.inlierMin) return fail('few');
@@ -498,22 +519,28 @@
       var oy = deny < 0 ? clamp(0.5 * (zu - zd) / deny, -0.5, 0.5) : 0;
       return { x: bx + ox, y: by + oy, z: zb };
     }
-    for (var i = 0; i < tiles.length; i++) {
-      var t = tiles[i];
-      if (!warpPatch(t.patch0, L0, Q, f1, sw, sh, px, py, P.fineRadius + 1)) continue;
-      nValid++;
-      var hit = search(t, P.fineRadius), wide = false;
-      if (!hit && warpPatch(t.patch0, L0, Q, f1, sw, sh, px, py, P.wideRadius + 1)) {
-        hit = search(t, P.wideRadius);
-        wide = !!hit;
+    /** Все участки: место в кадре B по модели (поворот Qm, фокус fm) и поиск вокруг него → { list, nValid, nWide }. */
+    function matchAll(Qm, fm) {
+      var list = [], nv = 0, nw = 0;
+      for (var i = 0; i < tiles.length; i++) {
+        var t = tiles[i];
+        if (!warpPatch(t.patch0, L0, Qm, fm, sw, sh, px, py, P.fineRadius + 1)) continue;
+        nv++;
+        var hit = search(t, P.fineRadius), wide = false;
+        if (!hit && warpPatch(t.patch0, L0, Qm, fm, sw, sh, px, py, P.wideRadius + 1)) {
+          hit = search(t, P.wideRadius);
+          wide = !!hit;
+        }
+        if (!hit) continue;
+        if (wide) nw++;
+        var c2 = proj(Qm, [t.X, t.Y], fm);
+        if (!c2) continue;
+        list.push({ tx: t.tx, ty: t.ty, p1: [t.X, t.Y], p2: [c2[0] + hit.x / L0.kx, c2[1] - hit.y / L0.ky], z: hit.z, wide: wide });
       }
-      if (!hit) continue;
-      if (wide) nWide++;
-      var c2 = proj(Q, [t.X, t.Y], f1);
-      if (!c2) continue;
-      var pp1 = [t.X, t.Y], pp2 = [c2[0] + hit.x / L0.kx, c2[1] - hit.y / L0.ky];
-      matches.push({ tx: t.tx, ty: t.ty, p1: pp1, p2: pp2, z: hit.z, wide: wide });
+      return { list: list, nValid: nv, nWide: nw };
     }
+    var ma = matchAll(Q, f1);
+    matches = ma.list; nValid = ma.nValid; nWide = ma.nWide;
     res.nWide = nWide;
     res.nValid = nValid;
     res.nearFrac = nValid ? (matches.length - nWide) / nValid : 0;
@@ -521,6 +548,35 @@
     if (matches.length < P.inlierMin) { res.nMatched = matches.length; return fail(nValid < P.inlierMin ? 'few' : 'nomatch'); }
     if (res.nearFrac < P.nearFracMin) { res.nMatched = matches.length; return fail('nomatch'); }
     fitMatches(matches, mA, mB, est, fRange, res);
+    if (res.ok) {
+      // вторая оценка — по самой картинке (перспектива): не зависит от масштаба гироскопа; фокус пары — середина между
+      // оценками, их расхождение входит в ожидаемую ошибку (combinePairs); большой остаток — близкие предметы
+      res.fGyroPx = res.focalPx;
+      // все сопоставленные участки, а не согласные «по датчику»: отбор по фокусу датчика тянул бы оценку по картинке к нему
+      // (при ошибке масштаба гироскопа отбор оставляет участки, чьи сдвиги с ним согласны); выбросы гасят веса Тьюки
+      var img = fitImageRotation(Q, matches, res.focalPx);
+      if (img) {
+        // места участков искались вокруг предсказания по датчику и к нему «прилипают» (шаблон повёрнут и растянут по
+        // нему, доля пикселя — по параболе вокруг него): заново — вокруг предсказания по картинке, и подгонка заново,
+        // пока фокус меняется больше чем на 0,1 % (не больше P.imgPasses раз)
+        var Qi = Q;
+        for (var pass = 0; pass < P.imgPasses; pass++) {
+          var Q2 = mul33(smallRotation(img.delta), Qi);
+          var again = matchAll(Q2, img.f);
+          var img2 = again.list.length >= P.inlierMin ? fitImageRotation(Q2, again.list, img.f) : null;
+          if (!img2) break;
+          var moved = Math.abs(Math.log(img2.f / img.f));
+          img = img2; Qi = Q2;
+          if (moved < 0.001) break;
+        }
+        res.fImgPx = img.f;
+        res.sImgLn = img.sLnF;
+        res.imgRmsPx = img.rmsPx;
+        res.imgUsed = img.used;
+        res.focalPx = Math.sqrt(res.fGyroPx * img.f);
+        if (img.rmsPx > P.imgRmsMaxPx) { res.ok = false; res.reason = 'near'; }
+      }
+    }
     res.ms = nowMs() - t0;
     return res;
   }
@@ -592,6 +648,101 @@
     return res;
   }
 
+  /** Поворот на малый вектор v (радианы; направление — ось, длина — угол), матрица построчно. */
+  function smallRotation(v) {
+    var a = Math.hypot(v[0], v[1], v[2]);
+    if (a < 1e-15) return [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    var x = v[0] / a, y = v[1] / a, z = v[2] / a, c = Math.cos(a), s = Math.sin(a), t = 1 - c;
+    return [t * x * x + c, t * x * y - s * z, t * x * z + s * y,
+            t * x * y + s * z, t * y * y + c, t * y * z - s * x,
+            t * x * z - s * y, t * y * z + s * x, t * z * z + c];
+  }
+  function mul33(A, B) {
+    var C = new Array(9);
+    for (var r = 0; r < 3; r++) for (var c = 0; c < 3; c++) C[r * 3 + c] = A[r * 3] * B[c] + A[r * 3 + 1] * B[3 + c] + A[r * 3 + 2] * B[6 + c];
+    return C;
+  }
+  /** Решение 4×4 (Гаусс с выбором главного): A·x = b; null — вырождено. */
+  function solve4(A, b) {
+    var M = A.map(function (row, i) { return row.concat([b[i]]); });
+    for (var c = 0; c < 4; c++) {
+      var p = c;
+      for (var r = c + 1; r < 4; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
+      if (!(Math.abs(M[p][c]) > 1e-300)) return null;
+      var tmp = M[c]; M[c] = M[p]; M[p] = tmp;
+      for (r = 0; r < 4; r++) {
+        if (r === c) continue;
+        var k = M[r][c] / M[c][c];
+        for (var j = c; j < 5; j++) M[r][j] -= k * M[c][j];
+      }
+    }
+    return M.map(function (row, i) { return row[4] / row[i]; });
+  }
+
+  /**
+   * Фокус и поворот по самой картинке: p2 ≈ proj(exp([δ]×)·Qs, p1, f) — четыре числа (ln f и малый поворот δ к
+   * повороту датчика Qs); наименьшие квадраты с весами Тьюки (выбросы — без веса). Перспектива кадра (края сдвигаются не
+   * так, как середина) отделяет фокус от величины поворота: датчик задаёт только начало подгонки. Остаток этой подгонки
+   * велик, если в кадре близкие предметы: при повороте рукой или телом камера сдвигается, и близкое смещается не так,
+   * как далёкое (параллакс), — чистым поворотом это не объяснить.
+   * → { f, delta, rmsPx — взвешенный остаток, px потока; used — участков с весом } | null (мало точек, вырождено).
+   */
+  function fitImageRotation(Qs, matches, f0) {
+    var n = matches.length;
+    if (n < P.inlierMin) return null;
+    var x = [Math.log(f0), 0, 0, 0], w = matches.map(function () { return 1; });
+    function resid(xx) {
+      var Q = mul33(smallRotation([xx[1], xx[2], xx[3]]), Qs), f = Math.exp(xx[0]), out = new Float64Array(2 * n);
+      for (var i = 0; i < n; i++) {
+        var pp = proj(Q, matches[i].p1, f);
+        if (!pp) { out[2 * i] = 1e3; out[2 * i + 1] = 1e3; continue; }
+        out[2 * i] = pp[0] - matches[i].p2[0]; out[2 * i + 1] = pp[1] - matches[i].p2[1];
+      }
+      return out;
+    }
+    var H = [1e-5, 1e-6, 1e-6, 1e-6], A = null;
+    for (var round = 0; round < 4; round++) {
+      for (var it = 0; it < 8; it++) {
+        var r0 = resid(x), J = [];
+        for (var k = 0; k < 4; k++) {
+          var xk = x.slice(); xk[k] += H[k];
+          var r1 = resid(xk), col = new Float64Array(2 * n);
+          for (var q = 0; q < 2 * n; q++) col[q] = (r1[q] - r0[q]) / H[k];
+          J.push(col);
+        }
+        A = [[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]];
+        var b = [0, 0, 0, 0];
+        for (var i = 0; i < 2 * n; i++) {
+          var wi = w[i >> 1];
+          if (!wi) continue;
+          for (var a = 0; a < 4; a++) {
+            b[a] -= wi * J[a][i] * r0[i];
+            for (var c = 0; c < 4; c++) A[a][c] += wi * J[a][i] * J[c][i];
+          }
+        }
+        var dx = solve4(A, b);
+        if (!dx) return null;
+        for (k = 0; k < 4; k++) x[k] += dx[k];
+        if (Math.hypot(dx[0], dx[1], dx[2], dx[3]) < 1e-10) break;
+      }
+      var rr = resid(x), d = new Array(n);
+      for (i = 0; i < n; i++) d[i] = Math.hypot(rr[2 * i], rr[2 * i + 1]);
+      var s = Math.max(0.3, 1.4826 * median(d));
+      for (i = 0; i < n; i++) { var u = d[i] / (4.685 * s); w[i] = u < 1 ? (1 - u * u) * (1 - u * u) : 0; }
+    }
+    var rf = resid(x), sw2 = 0, swr = 0, used = 0;
+    for (i = 0; i < n; i++) {
+      if (!w[i]) continue;
+      used++; sw2 += w[i]; swr += w[i] * (rf[2 * i] * rf[2 * i] + rf[2 * i + 1] * rf[2 * i + 1]);
+    }
+    if (used < P.inlierMin || !isFinite(x[0])) return null;
+    // разброс ln f: σ² остатка × (JᵀWJ)⁻¹[0][0] (матрица — с последнего шага)
+    var col = A ? solve4(A, [1, 0, 0, 0]) : null;
+    var s2 = swr / Math.max(1, 2 * sw2 - 4);
+    var sLnF = col && col[0] > 0 ? Math.sqrt(s2 * col[0]) : null;
+    return { f: Math.exp(x[0]), delta: [x[1], x[2], x[3]], rmsPx: Math.sqrt(swr / sw2), used: used, sLnF: sLnF };
+  }
+
   /* ==========================================================================
      Пары → угол, разброс, ожидаемая ошибка у края
      ========================================================================== */
@@ -619,9 +770,37 @@
     var yaw = used.filter(function (p) { return p.kind === 'yaw'; }), pit = used.filter(function (p) { return p.kind === 'pitch'; });
     function mlf(list) { return list.reduce(function (a, p) { return a + Math.log(p.focalPx); }, 0) / list.length; }
     var dyp = yaw.length && pit.length ? Math.abs(mlf(yaw) - mlf(pit)) : 0;
+    // расхождение оценки по датчику и по картинке (у пар, где есть обе): ошибается одна из них — гироскоп (масштаб)
+    // или картинка (искажения объектива); итог — середина между ними, доля P.dgiFactor расхождения — в ожидаемую ошибку
+    var both = used.filter(function (p) { return p.fGyroPx > 0 && p.fImgPx > 0; });
+    var lgG = both.length ? both.reduce(function (a, p) { return a + Math.log(p.fGyroPx); }, 0) / both.length : NaN;
+    // оценка по картинке — с весами по её разбросу: у пар вбок (короткая сторона кадра) перспектива слабее, разброс
+    // больше (0,3–1 % против 0,03–0,1 % у пар наклоном)
+    var wsum = 0, lgI = NaN;
+    if (both.length) {
+      lgI = 0;
+      both.forEach(function (p) {
+        var s = Math.max(P.imgSigmaMin, p.sImgLn > 0 ? p.sImgLn : P.imgSigmaMin), w = 1 / (s * s);
+        lgI += w * Math.log(p.fImgPx); wsum += w;
+      });
+      lgI /= wsum;
+    }
+    var dgi = both.length ? Math.abs(lgG - lgI) : 0;
     var sem = Math.max(sd, sModel) / Math.sqrt(n);
-    var eRel = Math.sqrt(4 * sem * sem + dyp * dyp / 4);
-    var f = Math.exp(mean);
+    // сумма, а не корень из суммы квадратов: части не независимы (поворот рукой с близкими предметами сдвигает и пары
+    // вбок, и наклоном, и расхождение датчик—картинка в одну сторону). Середина между оценками ошибается на половину
+    // расхождения плюс ошибку верной из двух, а та бывает больше своего разброса (опыт с гироскопом +5 %: картинка
+    // −0,2…−0,8 %) — отсюда P.dgiFactor 0,6, а не 0,5
+    // движение картинки, которого поворот не объясняет (остаток подгонки по картинке — близкие предметы, сдвиг руки),
+    // относительно сдвига от поворота: доля, на которую оно может увести фокус
+    var nearList = used.filter(function (p) { return p.imgRmsPx != null && p.rotDeg > 0; });
+    var eNear = nearList.length ? nearList.reduce(function (a, p) {
+      return a + p.imgRmsPx / (Math.exp(mean) * Math.tan(Math.max(P.minPairRotDeg, p.rotDeg) * DEG));
+    }, 0) / nearList.length : 0;
+    var eRel = 2 * sem + dyp / 2 + P.dgiFactor * dgi + eNear;
+    // фокус — середина между оценкой по датчику и по картинке (у каждой своя ошибка: масштаб гироскопа или искажения
+    // объектива); оценок по картинке нет — среднее пар
+    var f = both.length ? Math.exp((lgG + lgI) / 2) : Math.exp(mean);
     // чувствительность метки к ошибке фокуса: худшая точка кадра потока (угол рамки)
     var uc = Math.hypot(sw / 2, sh / 2) / f;
     var sens = (uc < 1 ? uc / (1 + uc * uc) : 0.5) / DEG;
@@ -630,7 +809,8 @@
       focalPx: f, fovLongDeg: fovFromF(f), fovErrDeg: 2 * uL / (1 + uL * uL) / DEG * eRel,
       edgeErrDeg: sens * eRel, eRel: eRel, n: n, nYaw: yaw.length, nPitch: pit.length,
       used: used.map(function (p) { return p.id; }), dropped: dropped.map(function (p) { return p.id; }),
-      sd: sd, sModel: sModel, dYawPitch: dyp
+      sd: sd, sModel: sModel, dYawPitch: dyp, dGyroImage: dgi, sem: sem, eNear: eNear,
+      fGyroPx: both.length ? Math.exp(lgG) : null, fImgPx: both.length ? Math.exp(lgI) : null
     };
   }
 
@@ -665,7 +845,8 @@
       stops: [], ref: null, az0: null,
       move: null, pairs: [], fails: 0, failKind: null, failRun: 0, fEst: null, comb: null,
       feedback: null, status: 'wait', statusText: '', progress: 0, lastAim: null, aimCheckT: -1e9,
-      out: null, record: opts.record ? { stops: [], pairs: [] } : null
+      lastKeptT: null, frameCost: [],
+      out: null, record: opts.record ? { stops: [], pairs: [], orient: [], lastOrientT: null } : null
     };
 
     function fovFromF(f) { return fovFromF0(S.stream.sw, S.stream.sh, S.stream.sw, S.stream.sh, f); }
@@ -681,9 +862,16 @@
         combined: c ? JSON.parse(JSON.stringify(c)) : null,
         pairs: S.pairs.map(pairSummary), durationMs: S.t0 != null ? S.now - S.t0 : 0,
         computeMs: S.pairs.reduce(function (a, p) { return a + (p.ms || 0); }, 0),
-        computeMsMax: S.pairs.reduce(function (a, p) { return Math.max(a, p.ms || 0); }, 0)
+        computeMsMax: S.pairs.reduce(function (a, p) { return Math.max(a, p.ms || 0); }, 0),
+        // время расчёта: каждой пары и обработки кадров логикой шагов (кадр, где считалась пара, — самый долгий)
+        timing: { pairMs: S.pairs.map(function (p) { return p.ms != null ? Math.round(p.ms) : null; }),
+                  frames: costStats(S.frameCost) }
       };
-      if (S.record) S.out.record = S.record;
+      if (S.record) {
+        delete S.record.lastOrientT;
+        S.out.record = S.record;
+        S.out.timing.frameMs = S.frameCost.map(function (v) { return Math.round(v * 10) / 10; });
+      }
       setPhase(ok ? 'done' : (reason === 'cancelled' ? 'cancelled' : 'failed'));
       S.status = ok ? 'ok' : 'bad';
       S.statusText = text;
@@ -693,7 +881,9 @@
                focalPx: p.focalPx ? round3(p.focalPx) : null,
                fovLongDeg: p.focalPx ? round3(fovFromF(p.focalPx)) : null, rmsPx: p.rmsPx != null ? round3(p.rmsPx) : null,
                perpDeg: p.perpDeg != null ? round3(p.perpDeg) : null, nTex: p.nTex, nValid: p.nValid,
-               nMatched: p.nMatched, nInliers: p.nInliers, coarse: p.coarse || null, ms: p.ms != null ? Math.round(p.ms) : null };
+               nMatched: p.nMatched, nInliers: p.nInliers, coarse: p.coarse || null, ms: p.ms != null ? Math.round(p.ms) : null,
+               fGyroPx: p.fGyroPx ? round3(p.fGyroPx) : null, fImgPx: p.fImgPx ? round3(p.fImgPx) : null,
+               imgRmsPx: p.imgRmsPx != null ? round3(p.imgRmsPx) : null, sImgLn: p.sImgLn != null ? round9(p.sImgLn) : null };
     }
     function terminal() { return S.phase === 'done' || S.phase === 'failed' || S.phase === 'cancelled'; }
 
@@ -768,7 +958,7 @@
       S.stops.push(stop);
       if (S.record) {
         S.record.stops.push({ id: stop.id, t: Math.round(S.now - S.t0), m: stop.m.map(round9), nFrames: list.length,
-                              w: S.stream.w, h: S.stream.h, gray: encodeGray(g) });
+                              spanMs: Math.round(list[list.length - 1].t - list[0].t), w: S.stream.w, h: S.stream.h, gray: encodeGray(g) });
       }
       S.still = null;
       return stop;
@@ -784,7 +974,8 @@
       else kind = nY <= nP ? 'yaw' : 'pitch';
       var ref = S.ref.pose, dir;
       if (kind === 'yaw') dir = wrap180(ref.az - S.az0) > 2 ? -1 : 1;
-      else dir = ref.el > -8 ? -1 : 1;
+      // наклон — сначала вверх: ниже горизонта близкая земля (параллакс), выше — дома и небо; с высоты — обратно вниз
+      else dir = ref.el < 5 ? 1 : -1;
       var hfov = null, vfov = null;
       if (S.fEst) {
         hfov = 2 * Math.atan((S.stream.sw / 2) / S.fEst) / DEG;
@@ -831,6 +1022,7 @@
       if (r.ok) return T.pairOk;
       if (r.reason === 'few') return T.pairFewObjects;
       if (r.reason === 'sensor') return T.pairSensor;
+      if (r.reason === 'near') return T.pairNear;
       if (r.reason === 'small') return T.pairSmall;
       return T.pairNoMatch;
     }
@@ -860,8 +1052,9 @@
         var counts = {};
         S.pairs.forEach(function (p) { if (!p.ok) counts[p.reason] = (counts[p.reason] || 0) + 1; });
         var top = Object.keys(counts).sort(function (a, b) { return counts[b] - counts[a]; })[0];
-        var txt = top === 'few' ? T.failFewObjects : (top === 'sensor' ? T.failSensor : T.failNoMatch);
-        return finish(false, top === 'few' ? 'few-objects' : (top === 'sensor' ? 'sensor' : 'no-match'), txt);
+        var why = { few: ['few-objects', T.failFewObjects], sensor: ['sensor', T.failSensor], near: ['near', T.failNear] }[top] ||
+          ['no-match', T.failNoMatch];
+        return finish(false, why[0], why[1]);
       }
       if (S.feedback && S.feedback.reaim) { S.ref = null; S.still = null; setPhase('aim'); return; }
       nextMove();
@@ -919,6 +1112,11 @@
       S.R = matFromEuler(alpha, beta, gamma);
       S.tR = t;
       S.nReadings++;
+      // для разбора: углы ленты — не чаще раза в 30 мс, мс от начала и градусы
+      if (S.record && (S.record.lastOrientT == null || t - S.record.lastOrientT >= 30)) {
+        S.record.lastOrientT = t;
+        S.record.orient.push([Math.round(t - S.t0), round3(alpha), round3(beta), round3(gamma)]);
+      }
     }
 
     function frame(t, gray, w, h, sw, sh, info) {
@@ -938,10 +1136,18 @@
         return finish(false, 'camera-changed', T.failCameraChanged);
       }
       if (info.zoom != null && Math.abs(info.zoom - 1) > 1e-6) return finish(false, 'zoom', T.failZoom);
+      var t0 = nowMs();
       var fr = { t: t, g: gray, R: S.R };
-      S.frames.push(fr);
-      if (S.frames.length > P.ringFrames) S.frames.shift();
+      // кадр для снимка — копией в байтах, не чаще P.ringMinDtMs; держатся кадры последних P.ringMs
+      if (S.lastKeptT == null || t - S.lastKeptT >= P.ringMinDtMs) {
+        var n = gray.length, u8 = new Uint8Array(n);
+        for (var i = 0; i < n; i++) { var v = gray[i]; u8[i] = v <= 0 ? 0 : (v >= 255 ? 255 : (v + 0.5) | 0); }
+        S.frames.push({ t: t, g: u8, R: S.R });
+        S.lastKeptT = t;
+      }
+      while (S.frames.length && S.frames[0].t < t - P.ringMs) S.frames.shift();
       step(fr);
+      if (S.frameCost.length < 20000) S.frameCost.push(nowMs() - t0);
     }
 
     function step(fr) {
@@ -1075,6 +1281,13 @@
   }
   function round3(x) { return Math.round(x * 1000) / 1000; }
   function round9(x) { return Math.round(x * 1e9) / 1e9; }
+  /** Сводка времени, мс: число, медиана, 95 %, худшее. */
+  function costStats(arr) {
+    if (!arr.length) return { n: 0, medianMs: null, p95Ms: null, maxMs: null };
+    var s = arr.slice().sort(function (a, b) { return a - b; });
+    var q = function (p) { return Math.round(s[Math.min(s.length - 1, Math.floor(p * s.length))] * 100) / 100; };
+    return { n: s.length, medianMs: q(0.5), p95Ms: q(0.95), maxMs: Math.round(s[s.length - 1] * 100) / 100 };
+  }
 
   /** Разбор записанного замера (record из result): снова считает пары и итог. */
   function analyzeRecord(rec, fns) {
@@ -1120,7 +1333,7 @@
     var camera = opts.camera || window.SatContactCamera;
     var R = window.SatContactArRender;
     var stopped = false, session = null, stream = null, video = null, ownStream = false, ownVideo = false;
-    var canvas = null, ctx = null, gray = null, timer = null, size = null;
+    var canvas = null, ctx = null, gray = null, timer = null, size = null, fullCost = [];
     var onUpdate = typeof opts.onUpdate === 'function' ? opts.onUpdate : function () {};
     var onDone = typeof opts.onDone === 'function' ? opts.onDone : function () {};
     var doneSent = false;
@@ -1129,6 +1342,12 @@
       if (doneSent) return;
       doneSent = true;
       cleanup();
+      // полная цена кадра у модуля: уменьшение на холсте, чтение пикселей, серый, логика шагов
+      if (r) {
+        r.timing = r.timing || {};
+        r.timing.fullFrames = costStats(fullCost);
+        if (opts.record === true) r.timing.fullFrameMs = fullCost.map(function (v) { return Math.round(v * 10) / 10; });
+      }
       try { onDone(r); } catch (e) { /* итог отдан */ }
     }
     function failNow(reason, text) {
@@ -1171,6 +1390,7 @@
     function onFrame() {
       if (stopped || !session) return;
       var sw = video.videoWidth, sh = video.videoHeight;
+      var tf = nowMs();
       if (sw > 0 && sh > 0) {
         if (!size) {
           size = analysisSize(sw, sh);
@@ -1187,6 +1407,7 @@
         try { key = camera.keyOf(stream, video); } catch (e) { key = null; }
         session.frame(nowMs(), gray, size.w, size.h, sw, sh, { key: key, zoom: trackZoom() });
         onUpdate(session.view());
+        if (fullCost.length < 20000) fullCost.push(nowMs() - tf);
         checkEnd();
       }
       schedule();

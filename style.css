@@ -1843,6 +1843,260 @@ body {
   opacity: 0.5;
 }
 
+/* ---------- Замер угла камеры (5-11): метка угла, «Замерить», подсказка — правая колонка под шапкой ---------- */
+.ar-view__fov {
+  position: absolute;
+  right: 10px;
+  top: calc(64px + var(--safe-top));
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  max-width: 132px;
+  pointer-events: auto;
+}
+
+.ar-view__fov[hidden] {
+  display: none !important;
+}
+
+.ar-view__fov-label {
+  padding: 4px 10px;
+  font-size: 0.75rem;
+  font-family: var(--font-sans);
+  font-weight: 600;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  cursor: pointer;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+  white-space: nowrap;
+}
+
+/* оранжевая — угол этой камеры не измерен (обычный); зелёная — замерен */
+.ar-view__fov-label--default {
+  color: #ffe0b2;
+  background: rgba(230, 120, 20, 0.55);
+  border-color: rgba(255, 167, 38, 0.9);
+}
+
+.ar-view__fov-label--measured {
+  color: #dcedc8;
+  background: rgba(46, 125, 50, 0.55);
+  border-color: rgba(102, 187, 106, 0.9);
+}
+
+.ar-view__measure-btn {
+  padding: 8px 12px;
+  font-size: 0.8125rem;
+  font-family: var(--font-sans);
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.95);
+  background: rgba(0, 0, 0, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
+  backdrop-filter: blur(4px);
+  white-space: nowrap;
+}
+
+.ar-view__measure-btn:disabled {
+  opacity: 0.5;
+}
+
+.ar-view__fov-note {
+  margin: 0;
+  padding: 6px 8px;
+  font-size: 0.6875rem;
+  line-height: 1.3;
+  font-family: var(--font-sans);
+  color: #ffe0b2;
+  background: rgba(0, 0, 0, 0.6);
+  border: 1px solid rgba(255, 167, 38, 0.6);
+  border-radius: 8px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ar-view__fov-note[hidden] {
+  display: none !important;
+}
+
+/* Карточка угла и экран замера: под шапкой и не ниже середины экрана минус 48 px — круг прицела (40 px) открыт */
+.ar-view__fov-card,
+.ar-measure {
+  position: absolute;
+  top: calc(64px + var(--safe-top));
+  left: 12px;
+  right: 12px;
+  z-index: 30;
+  box-sizing: border-box;
+  max-height: calc(50% - 48px - 64px - var(--safe-top));
+  overflow-y: auto;
+  padding: 10px 12px;
+  background: rgba(0, 0, 0, 0.75);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 12px;
+  backdrop-filter: blur(6px);
+  font-family: var(--font-sans);
+  color: rgba(255, 255, 255, 0.95);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ar-view__fov-card[hidden],
+.ar-measure[hidden],
+.ar-view__fov-card-msg[hidden],
+.ar-view__fov-card-confirm[hidden],
+.ar-view__fov-card-actions[hidden],
+.ar-measure__hint[hidden],
+.ar-measure__gauge[hidden],
+.ar-measure__btn[hidden] {
+  display: none !important;
+}
+
+.ar-view__fov-card-text {
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.35;
+}
+
+.ar-view__fov-card-note {
+  margin: 0;
+  font-size: 0.75rem;
+  color: rgba(255, 255, 255, 0.65);
+  word-break: break-word;
+}
+
+.ar-view__fov-card-msg {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: #ffd54f;
+}
+
+.ar-view__fov-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ar-view__fov-card-btn,
+.ar-measure__btn {
+  flex: 1 1 auto;
+  padding: 8px 10px;
+  font-size: 0.8125rem;
+  font-family: var(--font-sans);
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.95);
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.ar-view__fov-card-btn--main {
+  background: rgba(82, 136, 193, 0.6);
+  border-color: rgba(82, 136, 193, 0.9);
+}
+
+.ar-view__fov-card-btn--danger {
+  background: rgba(198, 40, 40, 0.55);
+  border-color: rgba(239, 83, 80, 0.9);
+}
+
+.ar-measure--ok {
+  border-color: rgba(102, 187, 106, 0.9);
+}
+
+.ar-measure--fail {
+  border-color: rgba(255, 167, 38, 0.9);
+}
+
+.ar-measure__title {
+  margin: 0;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.75);
+}
+
+.ar-measure__text {
+  margin: 0;
+  font-size: 0.9375rem;
+  line-height: 1.35;
+}
+
+.ar-measure__status {
+  margin: 0;
+  min-height: 1.2em;
+  font-size: 0.875rem;
+  color: #9effa0;
+}
+
+.ar-measure__status--bad {
+  color: #ffcc80;
+}
+
+.ar-measure__hint {
+  margin: 0;
+  font-size: 0.75rem;
+  color: rgba(255, 255, 255, 0.7);
+}
+
+/* сколько повёрнуто: зелёная полоса — нужный поворот, белая черта — сейчас */
+.ar-measure__gauge {
+  position: relative;
+  flex: 0 0 auto;
+  height: 10px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.15);
+}
+
+.ar-measure__gauge-band {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: rgba(102, 187, 106, 0.6);
+  border-radius: 5px;
+}
+
+.ar-measure__gauge-mark {
+  position: absolute;
+  top: -3px;
+  width: 4px;
+  height: 16px;
+  margin-left: -2px;
+  background: #fff;
+  border-radius: 2px;
+}
+
+/* сколько осталось замереть */
+.ar-measure__hold {
+  flex: 0 0 auto;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.ar-measure__hold-bar {
+  height: 100%;
+  width: 0;
+  background: #9effa0;
+}
+
+.ar-measure__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.ar-measure__btn {
+  flex: 0 0 auto;
+  padding: 7px 16px;
+}
+
 /* ---------- Нижний HUD ---------- */
 .ar-view__hud {
   position: absolute;
