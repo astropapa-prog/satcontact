@@ -16,7 +16,7 @@
   // Угол обзора камеры по длинной стороне кадра, пока настоящий неизвестен: середина между камерами
   // с фокусом 24 и 28 мм в пересчёте (71,6° и 63,4°). Фокус в пикселях считает ar-render.js (computeFocalPx).
   const DEFAULT_FOV_LONG_DEG = 67.5;
-  // Угол обзора, известный для камеры (источник — поле source: самокалибровка, данные телефона и т. п.), хранится в
+  // Угол обзора, известный для камеры (источник — поле source: заводские данные телефона и т. п.), хранится в
   // браузере телефона отдельно от версий сайта, в двух копиях (раздел «Угол обзора камеры» ниже). Ключ камеры — её
   // метка и размер кадра потока (длинная × короткая сторона). Нет записи — DEFAULT_FOV_LONG_DEG.
   const FOV_STORE_KEY = 'satcontact_ar_fov';          // localStorage: постоянный, без версии сайта
@@ -477,8 +477,8 @@
   }
 
   /**
-   * Открыть камеру AR — одна функция для AR и для калибровки камеры (задача 5-11): своего выбора камеры и своих настроек
-   * потока у вызывающих нет, поэтому угол меряется у той же камеры, что открывает AR. Первый запрос идёт синхронно, в
+   * Открыть камеру AR — одна функция для AR и для входа SatContactCamera.open(): своего выбора камеры и своих настроек
+   * потока у вызывающих нет, поэтому угол относится к той же камере, что открывает AR. Первый запрос идёт синхронно, в
    * том же вызове (у AR — прямо в нажатии «НАВЕСТИСЬ»): задняя камера, а главная камера прошлого входа — пожеланием
    * (ideal): если её номер устройства устарел, браузер возьмёт заднюю сам. Когда метки камер видны (разрешение есть),
    * открыта не главная задняя (pickPrimaryBackCamera) — открывается она (deviceId exact; не открылась — снова камера
@@ -589,8 +589,6 @@
       base: base, max: cap.zoom && cap.zoom.max > 0 ? cap.zoom.max : base, requested: base, screen: 1
     };
     setMagnifier(1);
-    updateFovLabel();
-    decideFovNote();
   }
 
   function stopCamera() {
@@ -620,7 +618,7 @@
        номерах (записи до номеров) — более поздняя по времени at. Часы телефона могут спешить: время записи не решает,
        если одна копия не записалась (задача 5-11, уточнение 8); такая копия названа в fovStore.problems и в ответе
        записи, а при следующем входе её допишет другая копия.
-     Вход для записи угла (самокалибровка 5-11, данные телефона): window.SatContactCamera — в конце файла.
+     Вход для записи угла (заводские данные телефона и т. п.): window.SatContactCamera — в конце файла.
      ========================================================================== */
   function streamSize() {
     return { w: elVideo ? elVideo.videoWidth : 0, h: elVideo ? elVideo.videoHeight : 0 };
@@ -1040,7 +1038,7 @@
 
   /**
    * Записать угол обзора камеры (обе копии). key — ключ камеры (cameraFovKey); fov — угол по длинной стороне кадра
-   * потока, FOV_MIN_DEG…FOV_MAX_DEG; source — откуда угол: 'auto' (самокалибровка), 'exif', 'webxr', 'user' и т. п.;
+   * потока, FOV_MIN_DEG…FOV_MAX_DEG; source — откуда угол: 'auto' (замер 5-11, снят), 'exif', 'webxr', 'user' и т. п.;
    * extra — что ещё сохранить (разброс, число замеров). Угол действует сразу; копии пишутся, когда прочитаны обе.
    * → Promise<{ ok, key, entry, copies: { local, idb } } | { ok: false, reason }>.
    */
@@ -1946,9 +1944,6 @@
     recomputePositions();
     // Строка АЗ/ЭЛ — после пересчёта: в ней положение из этого же такта
     updateHud();
-    // метка угла (ключ камеры мог смениться: другой размер потока) и подсказка под «Замерить» на этот вход
-    updateFovLabel();
-    decideFovNote();
   }
 
   /**
@@ -2331,383 +2326,10 @@
     if (elCalibLandmarkSteer) elCalibLandmarkSteer.addEventListener('click', onLandmarkSteerClick);
     if (elArGpsNetBtn) elArGpsNetBtn.addEventListener('click', onArNetworkBtnClick);
     magnifierButtons.forEach(function (btn) { btn.addEventListener('click', onMagnifierClick); });
-    measureHandlers().forEach(function (h) { if (h[0]) h[0].addEventListener('click', h[1]); });
-  }
-
-  /** Кнопки замера угла и их обработчики: [элемент, обработчик]. */
-  function measureHandlers() {
-    return [[elMeasureBtn, startMeasure], [elFovLabel, openFovCard], [elFovNote, hideFovNote], [elFovRemeasure, startMeasure],
-      [elFovReset, onFovResetAsk], [elFovClose, closeFovCard], [elFovResetYes, onFovResetYes], [elFovResetNo, onFovResetNo],
-      [elMeasureCancel, onMeasureCancel], [elMeasureClose, onMeasureClose]];
   }
 
   function onLandmarkEditClick() { openPicker('pick'); }
   function onLandmarkSteerClick() { openPicker('steer'); }
-
-  /* ==========================================================================
-     Замер угла камеры (задача 5-11): «Замерить» и метка угла — в правой колонке AR (только в AR); метка оранжевая —
-     угол этой камеры не измерен (обычный), зелёная — замерен; нажатие на метку — карточка угла («Перемерить»,
-     «Сбросить»). Замер идёт на потоке AR (модуль camera-calib.js своей камеры не открывает), лупа на время замера — 1×.
-     Удался и ключ камеры тот же, что у AR, — угол сразу пишется в хранение (source 'auto'), без вопроса «было — стало».
-     Не удался — одно напоминание под «Замерить» при следующем входе. Камера сменилась (другой ключ, угол для неё не
-     измерен) — метка оранжевая и одна подсказка. Угол прежней камеры не стирается. «Отмена» — ничего не пишется.
-     ========================================================================== */
-  // элементы: метка угла и «Замерить» в правой колонке, подсказка под ними, карточка угла, экран замера (cacheDom);
-  // объявлены здесь, а не в начале файла: строки до computeOrientationMatrix не сдвигаются (эталоны приборов SatView
-  // печатают её место в файле — tools/stage5/sv-checks/compare_ref.sh)
-  let elFovBlock, elFovLabel, elMeasureBtn, elFovNote;
-  let elFovCard, elFovCardText, elFovCardCamera, elFovCardMsg, elFovCardActions, elFovRemeasure, elFovReset, elFovClose;
-  let elFovConfirm, elFovConfirmText, elFovResetYes, elFovResetNo;
-  let elMeasure, elMeasureTitle, elMeasureText, elMeasureStatus, elMeasureHold, elMeasureGauge, elMeasureGaugeBand;
-  let elMeasureGaugeMark, elMeasureHint, elMeasureCancel, elMeasureClose;
-  let measureRun = null;            // идущий замер угла: { run — start() модуля 5-11, session — номер входа, panel — была ли видна панель калибровки }
-  let measureEntry = null;          // этот вход: { noteDecided — подсказка под «Замерить» уже решена }
-  let measureNoteTimerId = null;
-  const FOV_REMIND_KEY = 'satcontact_ar_fov_remind';   // '1' — замер не удался: напомнить при следующем входе (один раз)
-  const FOV_HINTED_KEY = 'satcontact_ar_fov_hinted';   // ключи камер, о смене на которые уже подсказано: ["ключ", …]
-  const FOV_NOTE_MS = 30000;                           // подсказка под «Замерить» видна столько (или до нажатия)
-  const MEASURE_ZOOM_WAIT_MS = 1500;                   // сколько ждать, пока камера примет зум 1× перед замером
-  const MT = {
-    label: 'Угол {fov}',
-    remind: 'Угол камеры не измерен — нажмите «Замерить» днём, наведя на дома вдали.',
-    keyChanged: 'Камера сменилась — для неё угол не измерен. Нажмите «Замерить» днём, наведя на дома вдали.',
-    noModule: 'Замер угла недоступен: страница загрузилась не полностью. Обновите её.',
-    noCamera: 'Камера ещё не включилась — подождите и нажмите «Замерить» снова.',
-    cardMeasured: 'Угол обзора камеры: {fov} — замерен {date}.',
-    cardAcc: 'Точность меток у края кадра — около ±{e}.',
-    cardOther: 'Угол обзора камеры: {fov} — {source}, {date}.',
-    cardDefault: 'Угол обзора камеры: {fov} — обычный, для этой камеры не измерен.',
-    cardCamera: 'Камера: {label}, кадр {size}.',
-    cardNoCamera: 'Камера ещё не включилась.',
-    remeasure: 'Перемерить',
-    measure: 'Замерить',
-    resetAsk: 'Сбросить замеренный угол этой камеры? Будет обычный {def}.',
-    resetDone: 'Угол сброшен: обычный {def}.',
-    resetPartly: 'Угол сброшен, но не во всех копиях хранения: {p}',
-    resetFail: 'Сбросить не вышло: {r}.',
-    saved: 'Угол сохранён — метки уже по нему.',
-    savedPartly: 'Угол действует, но одна из двух копий хранения не записалась: {p}',
-    notSavedKey: 'Камера AR сменилась во время замера — угол не сохранён. Начните снова.',
-    notSaved: 'Угол не сохранён: {r}.'
-  };
-  const FOV_SOURCE_NAMES = { exif: 'по данным снимка', webxr: 'по данным WebXR', user: 'задан вручную' };
-
-  function fmtT(s, o) {
-    return String(s).replace(/\{(\w+)\}/g, function (m, k) { return o && o[k] != null ? String(o[k]) : m; });
-  }
-
-  function readUiFlag(key) {
-    try { return window.localStorage ? window.localStorage.getItem(key) : null; } catch (e) { return null; }
-  }
-
-  function writeUiFlag(key, value) {
-    try {
-      if (!window.localStorage) return;
-      if (value == null) window.localStorage.removeItem(key); else window.localStorage.setItem(key, value);
-    } catch (e) { /* хранилища нет — напоминание не сохранится, только и всего */ }
-  }
-
-  function vibrate(pattern) {
-    try { if (navigator.vibrate) navigator.vibrate(pattern); } catch (e) { /* телефон не умеет */ }
-  }
-
-  /** Метка угла: угол, которым сейчас считаются метки; зелёная — замерен (есть запись этой камеры), оранжевая — обычный. */
-  function updateFovLabel() {
-    if (!elFovLabel) return;
-    var u = storedFov();
-    elFovLabel.textContent = fmtT(MT.label, { fov: formatDeg(currentFovLongDeg()) });
-    elFovLabel.classList.toggle('ar-view__fov-label--measured', !!u);
-    elFovLabel.classList.toggle('ar-view__fov-label--default', !u);
-    elFovLabel.title = u ? 'Угол камеры замерен: ' + formatDeg(u.fov) : 'Угол камеры не измерен (обычный)';
-    if (elMeasureBtn) elMeasureBtn.disabled = !!measureRun;
-  }
-
-  function showFovNote(text, ms) {
-    if (!elFovNote) return;
-    elFovNote.textContent = text;
-    elFovNote.hidden = false;
-    if (measureNoteTimerId) clearTimeout(measureNoteTimerId);
-    measureNoteTimerId = setTimeout(hideFovNote, ms || FOV_NOTE_MS);
-  }
-
-  function hideFovNote() {
-    if (measureNoteTimerId) { clearTimeout(measureNoteTimerId); measureNoteTimerId = null; }
-    if (elFovNote) { elFovNote.hidden = true; elFovNote.textContent = ''; }
-  }
-
-  /**
-   * Подсказка под «Замерить» на этот вход — один раз, когда известны ключ камеры и обе копии хранения: угол не измерен и
-   * прошлый замер не удался — напоминание (флаг снимается: при следующем входе его нет); угол не измерен, а у других
-   * камер замер есть — камера сменилась: подсказка один раз для этого ключа.
-   */
-  function decideFovNote() {
-    if (!measureEntry || measureEntry.noteDecided || measureEntry.deciding || measureRun) return;
-    var key = fovKey();
-    if (!key || !fovStore) return;
-    measureEntry.deciding = true;
-    var entry = measureEntry, session = arSession;
-    fovStore.ready.then(function () {
-      if (entry !== measureEntry || session !== arSession || !active) return;
-      entry.noteDecided = true;
-      updateFovLabel();
-      var k = fovKey();
-      if (!k || storedFov()) { writeUiFlag(FOV_REMIND_KEY, null); return; }
-      if (readUiFlag(FOV_REMIND_KEY) === '1') {
-        writeUiFlag(FOV_REMIND_KEY, null);   // напоминание — один раз: при следующем входе его уже нет
-        showFovNote(MT.remind);
-        return;
-      }
-      var others = Object.keys(fovStore.doc.cameras).filter(function (x) { return x !== k; });
-      if (!others.length) return;
-      var hinted = [];
-      try { hinted = JSON.parse(readUiFlag(FOV_HINTED_KEY) || '[]'); } catch (e) { hinted = []; }
-      if (!Array.isArray(hinted)) hinted = [];
-      if (hinted.indexOf(k) >= 0) return;
-      hinted.push(k);
-      writeUiFlag(FOV_HINTED_KEY, JSON.stringify(hinted.slice(-20)));
-      showFovNote(MT.keyChanged);
-    });
-  }
-
-  /* ---------- карточка угла ---------- */
-  function renderFovCard(msg) {
-    var u = storedFov();
-    var fov = formatDeg(currentFovLongDeg());
-    var lines = [];
-    if (u) {
-      var date = typeof u.at === 'string' && u.at ? new Date(u.at).toLocaleDateString('ru-RU') : '—';
-      var src = u.source || 'user';
-      if (src === 'auto') lines.push(fmtT(MT.cardMeasured, { fov: fov, date: date }));
-      else lines.push(fmtT(MT.cardOther, { fov: fov, source: FOV_SOURCE_NAMES[src] || src, date: date }));
-      if (typeof u.edgeErrDeg === 'number') lines.push(fmtT(MT.cardAcc, { e: formatDeg(Math.max(0.1, u.edgeErrDeg)) }));
-    } else {
-      lines.push(fmtT(MT.cardDefault, { fov: fov }));
-    }
-    elFovCardText.textContent = lines.join(' ');
-    var s = streamSize();
-    elFovCardCamera.textContent = s.w > 0 ? fmtT(MT.cardCamera, { label: cameraLabel() || 'без названия',
-      size: Math.max(s.w, s.h) + '×' + Math.min(s.w, s.h) }) : MT.cardNoCamera;
-    elFovRemeasure.textContent = u ? MT.remeasure : MT.measure;
-    elFovReset.hidden = !u;
-    elFovCardMsg.textContent = msg || '';
-    elFovCardMsg.hidden = !msg;
-  }
-
-  function openFovCard() {
-    if (!elFovCard || measureRun) return;
-    hideFovNote();
-    elFovConfirm.hidden = true;
-    elFovCardActions.hidden = false;
-    renderFovCard('');
-    elFovCard.hidden = false;
-  }
-
-  function closeFovCard() {
-    if (elFovCard) elFovCard.hidden = true;
-  }
-
-  function onFovResetAsk() {
-    elFovConfirmText.textContent = fmtT(MT.resetAsk, { def: formatDeg(DEFAULT_FOV_LONG_DEG) });
-    elFovConfirm.hidden = false;
-    elFovCardActions.hidden = true;
-  }
-
-  function onFovResetNo() {
-    elFovConfirm.hidden = true;
-    elFovCardActions.hidden = false;
-  }
-
-  function onFovResetYes() {
-    var key = fovKey(), session = arSession;
-    elFovConfirm.hidden = true;
-    elFovCardActions.hidden = false;
-    if (!key) { renderFovCard(fmtT(MT.resetFail, { r: 'камера ещё не включилась' })); return; }
-    forgetCameraFov(key).then(function (r) {
-      if (session !== arSession || !active) return;
-      updateFovLabel();
-      var msg = r && r.ok ? (r.problems && r.problems.length ? fmtT(MT.resetPartly, { p: r.problems.join('; ') }) :
-        fmtT(MT.resetDone, { def: formatDeg(DEFAULT_FOV_LONG_DEG) })) : fmtT(MT.resetFail, { r: (r && r.reason) || 'ошибка' });
-      renderFovCard(msg);
-    });
-  }
-
-  /* ---------- замер ---------- */
-  /** Журнал датчиков открыт (?arlog=1 или arLog в консоли) — замер сохраняет снимки и отсчёты для разбора. */
-  function wantMeasureRecord() {
-    return !!window.arLog || /[?&]arlog=1(&|$)/.test(location.search);
-  }
-
-  /** Лупа 1× и камера приняла зум 1× (замер идёт без увеличения); не дождались — замер скажет сам. */
-  function waitZoomOne() {
-    setMagnifier(1);
-    if (!zoomState.supported) return Promise.resolve();
-    var t0 = Date.now();
-    return new Promise(function (resolve) {
-      (function check() {
-        var z = trackSettings(videoTrack(cameraStream)).zoom;
-        if (!(z > 0) || Math.abs(z - zoomState.base) < 1e-6 || Date.now() - t0 > MEASURE_ZOOM_WAIT_MS) { resolve(); return; }
-        setTimeout(check, 50);
-      })();
-    });
-  }
-
-  function startMeasure() {
-    if (measureRun || !active) return;
-    closeFovCard();
-    hideFovNote();
-    var Calib = window.SatContactCameraCalib;
-    if (!Calib || typeof Calib.start !== 'function') { showFovNote(MT.noModule, 8000); return; }
-    if (!cameraStream || !elVideo || !(elVideo.videoWidth > 0)) { showFovNote(MT.noCamera, 8000); return; }
-    var session = arSession;
-    measureRun = { run: null, session: session, panel: !!(elCalibPanel && !elCalibPanel.hidden), phase: null, done: false };
-    var mr = measureRun;
-    showCalibPanel(false);
-    if (elRecalibBtn) elRecalibBtn.hidden = true;
-    if (elFovBlock) elFovBlock.hidden = true;
-    showMeasureView();
-    updateFovLabel();
-    waitZoomOne().then(function () {
-      if (mr !== measureRun || mr.done || session !== arSession || !active) return;
-      // поток и видео — AR: модуль камеру не открывает и поток не закрывает; ключ сверяется с ключом AR (SatContactCamera)
-      mr.run = Calib.start({
-        camera: window.SatContactCamera, stream: cameraStream, video: elVideo, record: wantMeasureRecord(),
-        onUpdate: function (v) { if (mr === measureRun && !mr.done) renderMeasureView(v); },
-        onDone: function (res) { onMeasureDone(mr, res); }
-      });
-    });
-  }
-
-  function showMeasureView() {
-    if (!elMeasure) return;
-    elMeasureTitle.textContent = '';
-    elMeasureText.textContent = '';
-    elMeasureStatus.textContent = '';
-    elMeasureHint.hidden = true;
-    elMeasureHold.style.width = '0%';
-    elMeasureGauge.hidden = true;
-    elMeasureCancel.hidden = false;
-    elMeasureClose.hidden = true;
-    elMeasure.classList.remove('ar-measure--ok');
-    elMeasure.classList.remove('ar-measure--fail');
-    elMeasure.hidden = false;
-  }
-
-  function setText(el, s) { if (el && el.textContent !== s) el.textContent = s; }
-
-  function renderMeasureView(v) {
-    if (!v || !elMeasure) return;
-    setText(elMeasureTitle, v.title || '');
-    setText(elMeasureText, v.text || '');
-    setText(elMeasureStatus, v.status === 'progress' || v.status === 'bad' || v.status === 'ok' ? (v.statusText || '') : '');
-    elMeasureStatus.classList.toggle('ar-measure__status--bad', v.status === 'bad');
-    elMeasureHold.style.width = Math.round(100 * Math.max(0, Math.min(1, v.progress || 0))) + '%';
-    if (v.gauge && v.gauge.hi > 0) {
-      var top = v.gauge.hi * 1.15;
-      var pos = function (x) { return Math.max(0, Math.min(100, 100 * x / top)); };
-      elMeasureGaugeBand.style.left = pos(v.gauge.lo) + '%';
-      elMeasureGaugeBand.style.width = (pos(v.gauge.hi) - pos(v.gauge.lo)) + '%';
-      elMeasureGaugeMark.style.left = pos(v.gauge.value) + '%';
-      elMeasureGauge.hidden = false;
-    } else {
-      elMeasureGauge.hidden = true;
-    }
-    if (v.hint) { setText(elMeasureHint, v.hint); elMeasureHint.hidden = false; } else elMeasureHint.hidden = true;
-    // снимок сделан (из прицеливания в поворот или из поворота в расчёт) — короткий толчок, если телефон умеет
-    var mr = measureRun;
-    if (mr) mr.view = v;
-    if (mr && mr.phase && mr.phase !== v.phase && ((mr.phase === 'aim' && v.phase === 'move') || (mr.phase === 'move' && v.phase === 'compute'))) vibrate(40);
-    if (mr) mr.phase = v.phase;
-  }
-
-  /** Итог замера: удался и ключ камеры тот же — сразу запись угла (source 'auto'); нет — причина и напоминание. */
-  function onMeasureDone(mr, res) {
-    if (mr !== measureRun || mr.done) return;
-    mr.done = true;
-    if (res && res.record) deliverMeasureRecord(res);
-    if (mr.session !== arSession || !active) { measureRun = null; return; }
-    if (!res || res.reason === 'cancelled') { endMeasure(); return; }
-    // ключ камеры AR сейчас — тем же входом камеры, которым шёл замер (SatContactCamera); не тот, что у замера, — не пишем
-    var cam = window.SatContactCamera, key = cam && typeof cam.currentKey === 'function' ? cam.currentKey() : fovKey();
-    if (res.ok && key && res.cameraKey === key) {
-      var extra = { edgeErrDeg: round2(res.edgeErrDeg), fovErrDeg: round2(res.fovErrDeg), pairs: res.combined ? res.combined.n : null,
-        nYaw: res.combined ? res.combined.nYaw : null, nPitch: res.combined ? res.combined.nPitch : null, version: res.version };
-      setCameraFov(key, res.fovLongDeg, 'auto', extra).then(function (w) {
-        if (mr !== measureRun) return;
-        writeUiFlag(FOV_REMIND_KEY, null);
-        var tail = w && w.ok ? (w.problems && w.problems.length ? fmtT(MT.savedPartly, { p: w.problems.join('; ') }) : MT.saved) :
-          fmtT(MT.notSaved, { r: (w && w.reason) || 'ошибка' });
-        if (!(w && w.ok)) writeUiFlag(FOV_REMIND_KEY, '1');
-        showMeasureResult(true, res.text + ' ' + tail);
-        vibrate(w && w.ok ? 120 : [60, 80, 60]);
-      });
-      updateFovLabel();
-      return;
-    }
-    // не удался или камера AR уже другая: угол не пишется; при следующем входе — одно напоминание
-    writeUiFlag(FOV_REMIND_KEY, '1');   // замер не удался — напомнить при следующем входе (decideFovNote)
-    showMeasureResult(false, res.ok ? MT.notSavedKey : (res.text || ''));
-    vibrate([60, 80, 60]);
-  }
-
-  function round2(x) { return typeof x === 'number' && isFinite(x) ? Math.round(x * 100) / 100 : null; }
-
-  function showMeasureResult(ok, text) {
-    if (!elMeasure) return;
-    setText(elMeasureTitle, ok ? 'Угол камеры замерен' : 'Угол камеры не замерен');
-    setText(elMeasureText, text);
-    setText(elMeasureStatus, '');
-    elMeasureHint.hidden = true;
-    elMeasureGauge.hidden = true;
-    elMeasureHold.style.width = '0%';
-    elMeasureCancel.hidden = true;
-    elMeasureClose.hidden = false;
-    elMeasure.classList.toggle('ar-measure--ok', ok);
-    elMeasure.classList.toggle('ar-measure--fail', !ok);
-    updateFovLabel();
-  }
-
-  /** Экран замера закрыт: панель калибровки и кнопки — как были до замера. */
-  function endMeasure() {
-    var mr = measureRun;
-    measureRun = null;
-    if (elMeasure) elMeasure.hidden = true;
-    if (elFovBlock) elFovBlock.hidden = false;
-    if (active && mr && mr.session === arSession) {
-      showCalibPanel(calibState === 'calibrating');
-      if (calibState === 'calibrating') updateCalibButtons();
-    }
-    updateFovLabel();
-  }
-
-  function onMeasureCancel() {
-    var mr = measureRun;
-    if (!mr) return;
-    if (mr.run) mr.run.stop();   // итог «прерван» придёт в onMeasureDone — ничего не пишется
-    else { mr.done = true; endMeasure(); }
-  }
-
-  function onMeasureClose() { endMeasure(); }
-
-  /** Замер прерван выходом из AR: ничего не пишется, экран закрыт. */
-  function abortMeasure() {
-    var mr = measureRun;
-    if (!mr) return;
-    mr.done = true;
-    if (mr.run) { try { mr.run.stop(); } catch (e) { /* уже остановлен */ } }
-    measureRun = null;
-    if (elMeasure) elMeasure.hidden = true;
-    if (elFovBlock) elFovBlock.hidden = false;
-  }
-
-  /**
-   * Записанный замер (снимки, ориентации, время расчёта) — событием 'satcontact-fov-measure' (detail — итог замера с
-   * record): его берёт журнал датчиков (tasks/5-02-work/sensor-log.js), если он открыт. Сайт от журнала не зависит.
-   */
-  function deliverMeasureRecord(res) {
-    try {
-      window.dispatchEvent(new CustomEvent('satcontact-fov-measure', { detail: res }));
-    } catch (e) { console.warn('ar.js: measure record not delivered', e); }
-  }
 
   function unbindUi() {
     if (elBack) elBack.removeEventListener('click', onBackClick);
@@ -2722,7 +2344,6 @@
     if (elCalibLandmarkSteer) elCalibLandmarkSteer.removeEventListener('click', onLandmarkSteerClick);
     if (elArGpsNetBtn) elArGpsNetBtn.removeEventListener('click', onArNetworkBtnClick);
     magnifierButtons.forEach(function (btn) { btn.removeEventListener('click', onMagnifierClick); });
-    measureHandlers().forEach(function (h) { if (h[0]) h[0].removeEventListener('click', h[1]); });
   }
 
   /* ==========================================================================
@@ -2767,16 +2388,6 @@
     elArGpsAge = document.getElementById('arGpsAge');
     elArGpsNetBtn = document.getElementById('arGpsNetBtn');
     magnifierButtons = [document.getElementById('arCalibZoomBtn')].filter(Boolean);
-    var byId = function (id) { return document.getElementById(id); };
-    elFovBlock = byId('arFovBlock'); elFovLabel = byId('arFovLabel'); elMeasureBtn = byId('arMeasureBtn'); elFovNote = byId('arFovNote');
-    elFovCard = byId('arFovCard'); elFovCardText = byId('arFovCardText'); elFovCardCamera = byId('arFovCardCamera');
-    elFovCardMsg = byId('arFovCardMsg'); elFovCardActions = byId('arFovCardActions'); elFovRemeasure = byId('arFovRemeasure');
-    elFovReset = byId('arFovReset'); elFovClose = byId('arFovClose'); elFovConfirm = byId('arFovConfirm');
-    elFovConfirmText = byId('arFovConfirmText'); elFovResetYes = byId('arFovResetYes'); elFovResetNo = byId('arFovResetNo');
-    elMeasure = byId('arMeasure'); elMeasureTitle = byId('arMeasureTitle'); elMeasureText = byId('arMeasureText');
-    elMeasureStatus = byId('arMeasureStatus'); elMeasureHold = byId('arMeasureHold'); elMeasureGauge = byId('arMeasureGauge');
-    elMeasureGaugeBand = byId('arMeasureGaugeBand'); elMeasureGaugeMark = byId('arMeasureGaugeMark'); elMeasureHint = byId('arMeasureHint');
-    elMeasureCancel = byId('arMeasureCancel'); elMeasureClose = byId('arMeasureClose');
   }
 
   function startRendering() {
@@ -2837,14 +2448,6 @@
     cameraInfo = null;
     zoomState = { supported: false, base: 1, max: 1, requested: 1, screen: 1 };
     setMagnifier(1);
-    // замер угла: экран замера и карточка прошлого входа закрыты; подсказка под «Замерить» решается заново
-    abortMeasure();
-    hideFovNote();
-    closeFovCard();
-    if (elMeasure) elMeasure.hidden = true;
-    if (elFovBlock) elFovBlock.hidden = false;
-    measureEntry = { noteDecided: false, deciding: false };
-    updateFovLabel();
 
     if (currentNoradIds.length === 1) {
       focusedNoradId = currentNoradIds[0];
@@ -2902,11 +2505,6 @@
   }
 
   function cleanupAr() {
-    // замер угла прерван выходом: ничего не пишется
-    abortMeasure();
-    hideFovNote();
-    closeFovCard();
-    measureEntry = null;
     active = false;
     if (slowLoopId) { clearInterval(slowLoopId); slowLoopId = null; }
     if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
@@ -2963,12 +2561,6 @@
     // только для чтения: выбранный ориентир (копия) и где после калибровки по нему рисуется его метка
     getLandmark: function () { return landmark ? JSON.parse(JSON.stringify(landmark)) : null; },
     getLandmarkFix: function () { return landmarkFix ? Object.assign({}, landmarkFix) : null; },
-    // только для чтения: идущий замер угла камеры (5-11) — что сейчас показано человеку (view модуля, без итога) или null
-    getMeasure: function () {
-      if (!measureRun) return null;
-      var v = measureRun.view ? Object.assign({}, measureRun.view, { result: undefined }) : null;
-      return { running: !!measureRun.run && !measureRun.done, done: measureRun.done, view: v ? JSON.parse(JSON.stringify(v)) : null };
-    },
     // только для чтения: модель камеры — угол обзора по длинной стороне кадра (сохранённый для камеры или обычный) и
     // откуда он (fovSource), размер кадра потока; какая камера открыта и почему (choice); лупа (zoom)
     getCamera: function () {
@@ -2996,8 +2588,8 @@
   };
 
   /**
-   * Камера AR и угол её обзора — вход для модулей, которые угол находят (самокалибровка по видео и гироскопу — задача
-   * 5-11; данные телефона, если опыт их подтвердит). Своего выбора камеры и своего хранения у них нет: только этот вход.
+   * Камера AR и угол её обзора — вход для тех, кто угол находит (заводские данные телефона — приложение-помощник,
+   * задача 5-13; данные снимка, WebXR). Своего выбора камеры и своего хранения у них нет: только этот вход.
    *   open()                          — открыть камеру AR той же функцией, что AR (главная задняя, размер потока, зум 1)
    *                                     → Promise<{ stream, info } | null>; поток закрывает вызвавший (track.stop());
    *   keyFor(label, streamW, streamH) — ключ камеры: метка и размер кадра (длинная × короткая); null — размера нет;

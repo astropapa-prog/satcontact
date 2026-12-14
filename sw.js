@@ -16,7 +16,6 @@ const PRECACHE_URLS = [
   'map-render.js',
   'ar.js',
   'ar-render.js',
-  'camera-calib.js',
   'news.js',
   'lib/satellite.min.js',
   'lib/d3.min.js',
