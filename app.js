@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  const CACHE_VERSION = 'satcontact-v32';
+  const CACHE_VERSION = 'satcontact-v33';
 
   // Новая версия сайта (controllerchange) перезагружает страницу: сразу, если вкладка на экране, иначе при
   // возврате на неё. Пока открыт экран AR, перезагрузка ждёт выхода из него (closeArView): она сбросила бы
