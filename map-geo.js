@@ -1,7 +1,8 @@
 /**
  * SatContact — Модуль 2: геометрия карты (map-geo.js)
  * Чистые расчёты без DOM: проекция плиток (Web Mercator), масштаб на местности с учётом эллипсоида
- * WGS84, направление по азимуту на экране, дуга большого круга, зона покрытия, Солнце.
+ * WGS84, направление по азимуту на экране, азимут и расстояние между точками (обратная задача на эллипсоиде),
+ * дуга большого круга, зона покрытия, Солнце.
  * Экранная точка = точка в «мировых пикселях» уровня z минус левый верхний угол окна карты.
  * Наружу — window.SatContactMapGeo (в Node — module.exports: по этим функциям считает прибор проверки).
  */
@@ -14,6 +15,7 @@
   var WGS84_E2 = 0.00669437999014;     // квадрат эксцентриситета
   var EARTH_RADIUS_KM = 6378.135;      // радиус для зоны покрытия (как в прежней карте)
   var WGS84_E = 0.0818191908426215;    // эксцентриситет эллипсоида WGS84
+  var WGS84_F = 1 / 298.257223563;     // сжатие эллипсоида WGS84
   var D2R = Math.PI / 180;
   var R2D = 180 / Math.PI;
 
@@ -167,6 +169,58 @@
     return Math.max(lo, Math.min(hi, z));
   }
 
+  /* ====== Эллипсоид: обратная геодезическая задача ====== */
+
+  /**
+   * Расстояние и азимуты между двумя точками на эллипсоиде WGS84 — обратная задача, метод Винсенти (1975).
+   * Возвращает { distance — метры по поверхности, azimuth1 — азимут из точки 1 на точку 2 (от севера по часовой
+   * стрелке, 0…360), azimuth2 — направление той же линии в точке 2 }. Точки совпадают — distance 0, азимуты NaN.
+   * Не сходится только для почти противоположных точек Земли — тогда null (для ориентиров так не бывает).
+   */
+  function inverseGeodesic(lat1, lon1, lat2, lon2) {
+    var f = WGS84_F;
+    var a = WGS84_A;
+    var b = a * (1 - f);
+    var L = (lon2 - lon1) * D2R;
+    var U1 = Math.atan((1 - f) * Math.tan(lat1 * D2R));
+    var U2 = Math.atan((1 - f) * Math.tan(lat2 * D2R));
+    var sinU1 = Math.sin(U1), cosU1 = Math.cos(U1);
+    var sinU2 = Math.sin(U2), cosU2 = Math.cos(U2);
+    var lambda = L;
+    var sinLambda, cosLambda, sinSigma, cosSigma, sigma, sinAlpha, cos2Alpha, cos2SigmaM, C, lambdaPrev;
+    var iter = 0;
+    do {
+      sinLambda = Math.sin(lambda);
+      cosLambda = Math.cos(lambda);
+      var t1 = cosU2 * sinLambda;
+      var t2 = cosU1 * sinU2 - sinU1 * cosU2 * cosLambda;
+      sinSigma = Math.sqrt(t1 * t1 + t2 * t2);
+      if (sinSigma === 0) return { distance: 0, azimuth1: NaN, azimuth2: NaN };
+      cosSigma = sinU1 * sinU2 + cosU1 * cosU2 * cosLambda;
+      sigma = Math.atan2(sinSigma, cosSigma);
+      sinAlpha = cosU1 * cosU2 * sinLambda / sinSigma;
+      cos2Alpha = 1 - sinAlpha * sinAlpha;
+      cos2SigmaM = cos2Alpha !== 0 ? cosSigma - 2 * sinU1 * sinU2 / cos2Alpha : 0; // линия по экватору
+      C = f / 16 * cos2Alpha * (4 + f * (4 - 3 * cos2Alpha));
+      lambdaPrev = lambda;
+      lambda = L + (1 - C) * f * sinAlpha *
+        (sigma + C * sinSigma * (cos2SigmaM + C * cosSigma * (-1 + 2 * cos2SigmaM * cos2SigmaM)));
+    } while (Math.abs(lambda - lambdaPrev) > 1e-12 && ++iter < 200);
+    if (iter >= 200) return null;
+    var uSq = cos2Alpha * (a * a - b * b) / (b * b);
+    var A = 1 + uSq / 16384 * (4096 + uSq * (-768 + uSq * (320 - 175 * uSq)));
+    var B = uSq / 1024 * (256 + uSq * (-128 + uSq * (74 - 47 * uSq)));
+    var deltaSigma = B * sinSigma * (cos2SigmaM + B / 4 * (cosSigma * (-1 + 2 * cos2SigmaM * cos2SigmaM) -
+      B / 6 * cos2SigmaM * (-3 + 4 * sinSigma * sinSigma) * (-3 + 4 * cos2SigmaM * cos2SigmaM)));
+    var az1 = Math.atan2(cosU2 * sinLambda, cosU1 * sinU2 - sinU1 * cosU2 * cosLambda) * R2D;
+    var az2 = Math.atan2(cosU1 * sinLambda, -sinU1 * cosU2 + cosU1 * sinU2 * cosLambda) * R2D;
+    return {
+      distance: b * A * (sigma - deltaSigma),
+      azimuth1: (az1 + 360) % 360,
+      azimuth2: (az2 + 360) % 360
+    };
+  }
+
   /* ====== Сфера: дуга большого круга ====== */
 
   function toUnitVector(lat, lon) {
@@ -270,6 +324,7 @@
     screenVectorToAzimuth: screenVectorToAzimuth,
     ringRadiiPx: ringRadiiPx,
     landmarkZoom: landmarkZoom,
+    inverseGeodesic: inverseGeodesic,
     toUnitVector: toUnitVector,
     fromUnitVector: fromUnitVector,
     angleBetween: angleBetween,

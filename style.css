@@ -957,6 +957,149 @@ body {
 }
 
 
+/* ---------- Карта в режиме ориентира: открыта поверх AR (z-index AR — 300) для калибровки «по карте» ---------- */
+.map-view.map-view--landmark {
+  z-index: 400;
+}
+
+/* спутников в этом режиме нет: «ВСЕ», «к спутнику», элевация и строки азимута и дистанции спутника не нужны */
+.map-view--landmark .map-view__all,
+.map-view--landmark #mapToSatBtn,
+.map-view--landmark .map-view__elevation-float,
+.map-view--landmark .map-view__hud-row:not(.map-view__hud-row--gps-status):not(.map-view__hud-row--manual) {
+  display: none !important;
+}
+
+.map-landmark {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  z-index: 16;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: calc(100% - 64px);
+  overflow-y: auto;
+  padding: 10px 12px;
+  background: rgba(33, 45, 59, 0.95);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow);
+  font-size: 0.8125rem;
+  line-height: 1.35;
+  color: var(--text-primary);
+}
+
+.map-landmark[hidden],
+.map-landmark > [hidden] {
+  display: none !important;
+}
+
+.map-landmark p {
+  margin: 0;
+}
+
+.map-landmark__hint {
+  color: var(--text-secondary);
+}
+
+.map-landmark__info {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: #ffb74d;
+}
+
+.map-landmark__place {
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+}
+
+.map-landmark__warn {
+  color: #ffd54f;
+}
+
+.map-landmark__steer,
+.map-landmark__actions,
+.map-landmark__number {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.map-landmark__rot {
+  flex: 1;
+  padding: 8px 0;
+  font-size: 0.875rem;
+  font-family: var(--font-sans);
+  color: var(--text-primary);
+  background: rgba(28, 36, 45, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.map-landmark__accept,
+.map-landmark__cancel {
+  flex: 1;
+  padding: 9px 12px;
+  font-size: 0.875rem;
+  font-family: var(--font-sans);
+  font-weight: 600;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.map-landmark__accept {
+  color: var(--text-primary);
+  background: var(--accent);
+  border: 1px solid var(--accent);
+}
+
+.map-landmark__accept:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.map-landmark__cancel {
+  color: var(--text-primary);
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+}
+
+.map-landmark__number {
+  flex-wrap: wrap;
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+}
+
+.map-landmark__az-input {
+  width: 72px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(28, 36, 45, 0.9);
+  color: var(--text-primary);
+  font-size: 0.8125rem;
+  font-family: var(--font-mono);
+}
+
+.map-landmark__az-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.map-landmark__az-btn {
+  padding: 5px 12px;
+  font-size: 0.75rem;
+  font-family: var(--font-sans);
+  color: var(--text-primary);
+  background: transparent;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
 /* HUD-панель телеметрии */
 .map-view__hud {
   flex-shrink: 0;
@@ -1023,6 +1166,17 @@ body {
   color: var(--text-secondary);
   font-size: 0.75rem;
   white-space: nowrap;
+}
+
+/* Источник и точность места в строке GPS AR: «GPS ±5 м», «сеть ±5 км» */
+.gps-status__src {
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.gps-status__src:empty {
+  display: none;
 }
 
 .gps-status__net-btn {
@@ -1139,6 +1293,8 @@ body {
   height: 100%;
   object-fit: cover;
   z-index: 0;
+  /* лупа калибровки увеличивает картинку вокруг центра экрана (ar.js, setMagnifier) */
+  transform-origin: 50% 50%;
 }
 
 .ar-view__canvas-gl {
@@ -1283,13 +1439,6 @@ body {
   display: block;
 }
 
-.ar-view__calib-crosshair__inner {
-  display: none;
-  position: absolute;
-  border-radius: 50%;
-  box-sizing: border-box;
-}
-
 .ar-view__calib-crosshair::before,
 .ar-view__calib-crosshair::after {
   content: '';
@@ -1358,105 +1507,36 @@ body {
   transform: translateX(-0.5px);
 }
 
-/* --- Полярная: белый прицел с внутренним кольцом и пульсацией --- */
-.ar-view__calib-crosshair--polaris {
-  width: 100px;
-  height: 100px;
+/* --- Ориентир на местности: оранжевый прицел с длинной вертикальной чертой — по ней совмещают предмет
+   по горизонтали (для калибровки важен только азимут, высота прицела роли не играет) --- */
+.ar-view__calib-crosshair--landmark {
+  width: 36px;
+  height: 36px;
   transform: translate(-50%, -50%);
-  border: 1px dashed rgba(255, 255, 255, 0.5);
-  background: radial-gradient(circle at center, rgba(255, 255, 255, 0.8) 1.5px, transparent 1.5px);
-  filter: drop-shadow(0 0 6px rgba(180, 220, 255, 0.35));
-  animation: calibCrosshairPulse 2.5s ease-in-out infinite;
+  border: 2px solid rgba(255, 145, 0, 0.95);
+  background: radial-gradient(circle at center, rgba(255, 145, 0, 0.95) 1.5px, transparent 1.5px);
+  filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.8));
 }
 
-.ar-view__calib-crosshair--polaris .ar-view__calib-crosshair__inner {
-  display: block;
-  width: 40px;
-  height: 40px;
-  top: 50%;
+.ar-view__calib-crosshair--landmark::before,
+.ar-view__calib-crosshair--landmark::after {
+  background: rgba(255, 145, 0, 0.9);
+}
+
+.ar-view__calib-crosshair--landmark::before {
   left: 50%;
-  transform: translate(-50%, -50%);
-  border: 1.5px solid rgba(255, 255, 255, 0.65);
+  top: -90px;
+  bottom: -90px;
+  width: 1.5px;
+  transform: translateX(-0.75px);
 }
 
-.ar-view__calib-crosshair--polaris::before,
-.ar-view__calib-crosshair--polaris::after {
-  background: rgba(255, 255, 255, 0.5);
-}
-
-.ar-view__calib-crosshair--polaris::before {
+.ar-view__calib-crosshair--landmark::after {
   top: 50%;
-  left: -12px;
-  right: -12px;
-  height: 1px;
-  transform: translateY(-0.5px);
-}
-
-.ar-view__calib-crosshair--polaris::after {
-  left: 50%;
-  top: -12px;
-  bottom: -12px;
-  width: 1px;
-  transform: translateX(-0.5px);
-}
-
-/* --- Венера, Юпитер, Сириус: белый прицел (аналогично Полярной) --- */
-.ar-view__calib-crosshair--venus,
-.ar-view__calib-crosshair--jupiter,
-.ar-view__calib-crosshair--sirius {
-  width: 100px;
-  height: 100px;
-  transform: translate(-50%, -50%);
-  border: 1px dashed rgba(255, 255, 255, 0.5);
-  background: radial-gradient(circle at center, rgba(255, 255, 255, 0.8) 1.5px, transparent 1.5px);
-  filter: drop-shadow(0 0 6px rgba(180, 220, 255, 0.35));
-  animation: calibCrosshairPulse 2.5s ease-in-out infinite;
-}
-
-.ar-view__calib-crosshair--venus .ar-view__calib-crosshair__inner,
-.ar-view__calib-crosshair--jupiter .ar-view__calib-crosshair__inner,
-.ar-view__calib-crosshair--sirius .ar-view__calib-crosshair__inner {
-  display: block;
-  width: 40px;
-  height: 40px;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  border: 1.5px solid rgba(255, 255, 255, 0.65);
-}
-
-.ar-view__calib-crosshair--venus::before,
-.ar-view__calib-crosshair--venus::after,
-.ar-view__calib-crosshair--jupiter::before,
-.ar-view__calib-crosshair--jupiter::after,
-.ar-view__calib-crosshair--sirius::before,
-.ar-view__calib-crosshair--sirius::after {
-  background: rgba(255, 255, 255, 0.5);
-}
-
-.ar-view__calib-crosshair--venus::before,
-.ar-view__calib-crosshair--jupiter::before,
-.ar-view__calib-crosshair--sirius::before {
-  top: 50%;
-  left: -12px;
-  right: -12px;
-  height: 1px;
-  transform: translateY(-0.5px);
-}
-
-.ar-view__calib-crosshair--venus::after,
-.ar-view__calib-crosshair--jupiter::after,
-.ar-view__calib-crosshair--sirius::after {
-  left: 50%;
-  top: -12px;
-  bottom: -12px;
-  width: 1px;
-  transform: translateX(-0.5px);
-}
-
-@keyframes calibCrosshairPulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.55; }
+  left: -14px;
+  right: -14px;
+  height: 1.5px;
+  transform: translateY(-0.75px);
 }
 
 /* ---------- Калибровочная панель ---------- */
@@ -1468,13 +1548,17 @@ body {
   z-index: 20;
   background: rgba(0, 0, 0, 0.6);
   backdrop-filter: blur(8px);
-  padding: 16px 24px;
-  padding-bottom: calc(16px + var(--safe-bottom));
+  padding: 10px 12px;
+  padding-bottom: calc(10px + var(--safe-bottom));
   border-radius: 16px 16px 0 0;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 12px;
+  gap: 6px;
+  /* Панель не заходит выше середины экрана: там прицел калибровки (центр кадра). Лишнее — прокруткой внутри. */
+  box-sizing: border-box;
+  max-height: calc(50% - 40px);
+  overflow-y: auto;
   pointer-events: auto;
   text-align: center;
 }
@@ -1483,9 +1567,14 @@ body {
   display: none !important;
 }
 
+/* Цель выбрана — заголовок-вопрос больше не нужен, место — прицелу */
+.ar-view__calib-panel:has(.ar-view__calib-target.selected) .ar-view__calib-panel-text {
+  display: none;
+}
+
 .ar-view__calib-panel-text {
   margin: 0;
-  font-size: 1.125rem;
+  font-size: 1rem;
   font-family: var(--font-sans);
   color: rgba(255, 255, 255, 0.9);
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
@@ -1494,11 +1583,11 @@ body {
 
 .ar-view__calib-panel-warn {
   margin: 0;
-  font-size: 0.8125rem;
+  font-size: 0.75rem;
   font-family: var(--font-sans);
   color: #ffd54f;
-  max-width: 280px;
-  line-height: 1.4;
+  max-width: 100%;
+  line-height: 1.3;
 }
 
 .ar-view__calib-panel-warn[hidden] {
@@ -1509,6 +1598,9 @@ body {
   display: flex;
   gap: 12px;
   width: 100%;
+  /* при прокрутке панели «Зафиксировать» остаётся видна */
+  position: sticky;
+  bottom: 0;
 }
 
 .ar-view__calib-actions > button {
@@ -1520,22 +1612,86 @@ body {
   font-size: 0.8125rem;
   font-family: var(--font-sans);
   color: #ffd54f;
+  line-height: 1.4;
 }
 
 .ar-view__calib-sensor-status[hidden] {
   display: none !important;
 }
 
-/* --- Кнопки небесных тел --- */
-.ar-view__phase2-bodies {
+/* Пояснение без тревоги: калибровать можно (например, работает лента без компаса) */
+.ar-view__calib-panel-note {
+  margin: 0;
+  font-size: 0.75rem;
+  font-family: var(--font-sans);
+  color: rgba(255, 255, 255, 0.75);
+  max-width: 100%;
+  line-height: 1.3;
+}
+
+.ar-view__calib-panel-note[hidden] {
+  display: none !important;
+}
+
+/* --- Ориентир «по карте»: строка о нём и кнопки «Изменить на карте», «Подрулить по карте» --- */
+.ar-view__calib-landmark {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.ar-view__calib-landmark[hidden] {
+  display: none !important;
+}
+
+.ar-view__calib-landmark-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.ar-view__calib-small-btn {
+  padding: 6px 12px;
+  font-size: 0.8125rem;
+  font-family: var(--font-sans);
+  color: rgba(255, 255, 255, 0.9);
+  background: rgba(0, 0, 0, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.ar-view__calib-small-btn:hover,
+.ar-view__calib-small-btn:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+/* --- Живая разность до «Зафиксировать»: азимут цели − курс камеры --- */
+.ar-view__calib-delta {
+  margin: 0;
+  font-size: 0.875rem;
+  font-family: var(--font-mono);
+  color: #fff;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+}
+
+.ar-view__calib-delta[hidden] {
+  display: none !important;
+}
+
+/* --- Кнопки целей калибровки (один ряд; переносится, если кнопок станет больше) --- */
+.ar-view__calib-targets {
   display: flex;
   gap: 10px;
   flex-wrap: wrap;
   justify-content: center;
 }
 
-.ar-view__phase2-body {
-  padding: 10px 16px;
+.ar-view__calib-target {
+  padding: 8px 10px;
   font-size: 0.875rem;
   font-family: var(--font-sans);
   color: rgba(255, 255, 255, 0.9);
@@ -1547,28 +1703,28 @@ body {
   transition: border-color 0.2s, background 0.2s, opacity 0.2s;
 }
 
-.ar-view__phase2-body:hover,
-.ar-view__phase2-body:focus {
+.ar-view__calib-target:hover,
+.ar-view__calib-target:focus {
   background: rgba(82, 136, 193, 0.3);
   border-color: var(--accent);
   outline: none;
 }
 
-.ar-view__phase2-body.selected {
+.ar-view__calib-target.selected {
   background: rgba(82, 136, 193, 0.45);
   border-color: var(--accent);
   box-shadow: 0 0 8px rgba(82, 136, 193, 0.5);
 }
 
-.ar-view__phase2-body:disabled {
+.ar-view__calib-target:disabled {
   opacity: 0.4;
   pointer-events: none;
   border-color: #555;
 }
 
 /* --- Кнопка «Зафиксировать» --- */
-.ar-view__phase2-fix-btn {
-  padding: 14px 36px;
+.ar-view__calib-fix-btn {
+  padding: 11px 24px;
   font-size: 1rem;
   font-family: var(--font-sans);
   font-weight: 600;
@@ -1579,18 +1735,40 @@ body {
   cursor: pointer;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
   transition: background 0.2s, opacity 0.2s;
-  margin-top: 8px;
+  margin-top: 0;
 }
 
-.ar-view__phase2-fix-btn:hover,
-.ar-view__phase2-fix-btn:focus {
+.ar-view__calib-fix-btn:hover,
+.ar-view__calib-fix-btn:focus {
   background: var(--accent-hover);
   outline: none;
 }
 
-.ar-view__phase2-fix-btn:disabled {
+.ar-view__calib-fix-btn:disabled {
   opacity: 0.4;
   pointer-events: none;
+}
+
+/* --- Лупа на время калибровки: «🔍 1×» → 2× → 4× --- */
+.ar-view__calib-actions > .ar-view__zoom-btn {
+  flex: 0 0 auto;
+}
+
+.ar-view__zoom-btn {
+  padding: 11px 12px;
+  font-size: 0.9375rem;
+  font-family: var(--font-sans);
+  color: rgba(255, 255, 255, 0.95);
+  background: rgba(0, 0, 0, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ar-view__zoom-btn.active {
+  background: rgba(82, 136, 193, 0.45);
+  border-color: var(--accent);
 }
 
 /* --- Кнопка рекалибровки (RENDERING) --- */
@@ -1623,7 +1801,7 @@ body {
   display: none !important;
 }
 
-/* ---------- Правая панель: звук + дрейф ---------- */
+/* ---------- Правая панель: повторная калибровка и звук ---------- */
 .ar-view__panel-right {
   position: absolute;
   right: 10px;

@@ -36,6 +36,12 @@
   const ANCESTOR_MAX_DEPTH = 8;      // на сколько уровней вверх искать плитку-родителя
   const ELL_STRIP_ROWS = 16;         // плитка источника с эллипсоидной сеткой (Яндекс) пересчитывается полосами такой высоты
   const SMALL_WORLD_PX = 4096;       // мир не шире — рисунок строится сразу на весь мир
+  // Режим ориентира (калибровка AR «по карте», карта поверх AR)
+  const HOLD_MS = 3000;              // палец на ориентире 3 с — метка (схема владельца)
+  const HOLD_MOVE_PX = 10;           // палец ушёл дальше — это сдвиг карты, а не долгое касание
+  const HOLD_RING_PX = 30;           // кольцо-отсчёт вокруг пальца
+  const HOLD_VIBRATE_MS = 40;        // один короткий отклик вибрации
+  const STEER_MIN_M = 2000;          // луч подруливания — не короче
 
   const MAJOR_CITIES = [
     { name: 'Moscow', lat: 55.75, lon: 37.61 },
@@ -136,7 +142,9 @@
     line: '#ffd54f',
     lineHalo: 'rgba(0, 0, 0, 0.65)',
     ring: 'rgba(255, 255, 255, 0.9)',
-    ringHalo: 'rgba(0, 0, 0, 0.5)'
+    ringHalo: 'rgba(0, 0, 0, 0.5)',
+    landmark: '#ff9100',
+    steer: '#4dd0e1'
   };
 
   /** Палитра цветов орбит и маркеров для различения спутников */
@@ -185,6 +193,11 @@
   let cache = null;                  // готовые контуры для текущего вида (buildCache)
   let userInteracted = false;
   let generation = 0;                // растёт при каждом init/destroy: старые ответы не трогают новую карту
+  // Режим ориентира: { mode: 'pick' | 'steer', mark: { lat, lon } | null, label, targetAzimuth, steer: { azimuth } | null,
+  // onMark(mark) } — карта открыта поверх AR; null — обычная карта
+  let lm = null;
+  let hold = null;                   // идущее долгое касание: { id, x0, y0, x, y, t0, timer }
+  const pointersDown = new Set();
 
   /* ====== Мелочи ====== */
 
@@ -1116,6 +1129,8 @@
 
     drawLine(ctx, v, dbg);
 
+    if (lm) drawLandmark(ctx, v, ox, oy, dbg);
+
     if (observerPos) {
       ctx.fillStyle = COLORS.observer;
       ctx.strokeStyle = '#fff';
@@ -1170,6 +1185,224 @@
       ctx.fillText(text, tx, rect.y0 + 2);
       if (info) info.labelDrawn = true;
     }
+  }
+
+  /* ====== Режим ориентира: метка, линия к ней, луч подруливания, кольцо-отсчёт долгого касания ====== */
+
+  function strokeHaloLine(ctx, x0, y0, x1, y1, color, dash) {
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.setLineDash([]);
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.6)';
+    ctx.lineWidth = 4.5;
+    ctx.stroke();
+    ctx.setLineDash(dash || []);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  /** Метка ориентира: кольцо с крестом и точкой в центре — центр ставят на основание предмета */
+  function drawMark(ctx, x, y, label) {
+    ctx.beginPath();
+    ctx.arc(x, y, 10, 0, 2 * Math.PI);
+    ctx.moveTo(x - 18, y); ctx.lineTo(x - 5, y);
+    ctx.moveTo(x + 5, y); ctx.lineTo(x + 18, y);
+    ctx.moveTo(x, y - 18); ctx.lineTo(x, y - 5);
+    ctx.moveTo(x, y + 5); ctx.lineTo(x, y + 18);
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.65)';
+    ctx.lineWidth = 4.5;
+    ctx.stroke();
+    ctx.strokeStyle = COLORS.landmark;
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x, y, 2, 0, 2 * Math.PI);
+    ctx.fillStyle = COLORS.landmark;
+    ctx.fill();
+    if (label) {
+      ctx.font = '600 13px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      const tw = ctx.measureText(label).width;
+      const tx = Math.max(tw / 2 + 4, Math.min(width - tw / 2 - 4, x));
+      const ty = y - 22 < 16 ? y + 40 : y - 22;
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.8)';
+      ctx.strokeText(label, tx, ty);
+      ctx.fillStyle = '#fff';
+      ctx.fillText(label, tx, ty);
+    }
+  }
+
+  function drawLandmark(ctx, v, ox, oy, dbg) {
+    const info = dbg ? { mode: lm.mode, mark: null, target: null, ray: null, hold: null } : null;
+    ctx.save();
+    ctx.lineCap = 'round';
+    let mx = null, my = null;
+    if (lm.mark) {
+      mx = screenX(lm.mark.lon, v);
+      my = screenY(lm.mark.lat, v);
+      if (info) info.mark = { x: mx, y: my, lat: lm.mark.lat, lon: lm.mark.lon };
+    }
+    if (observerPos) {
+      // от своей точки — к метке или, у ориентира числом, по его азимуту
+      let tx = null, ty = null;
+      if (lm.mark) {
+        tx = mx; ty = my;
+      } else if (isFinite(lm.targetAzimuth) && lm.targetAzimuth !== null) {
+        const off = Geo.azimuthOffsetPx(observerPos.lat, v.z, lm.targetAzimuth, STEER_MIN_M);
+        tx = ox + off.dx; ty = oy + off.dy;
+      }
+      if (tx !== null) {
+        strokeHaloLine(ctx, ox, oy, tx, ty, COLORS.landmark, [9, 7]);
+        if (info) info.target = { x0: ox, y0: oy, x1: tx, y1: ty };
+      }
+      // Луч подруливания: курс оси камеры по датчику + поворот. Строится поворотом вектора «я → метка» в метрах
+      // местности на разницу азимутов: при совпадении азимутов луч проходит ровно через метку.
+      if (lm.steer && isFinite(lm.steer.azimuth)) {
+        const rayAz = lm.steer.azimuth;
+        let ex, ey;
+        if (lm.mark) {
+          const g = Geo.inverseGeodesic(observerPos.lat, observerPos.lon, lm.mark.lat, lm.mark.lon);
+          const mpp = Geo.metersPerPixel(observerPos.lat, v.z);
+          const d = ((rayAz - (g ? g.azimuth1 : rayAz)) * Math.PI / 180);
+          const east = (mx - ox) * mpp.x, north = -(my - oy) * mpp.y;
+          const k = g && g.distance > 0 ? Math.max(1.4, STEER_MIN_M / g.distance) : 1;
+          const e2 = (east * Math.cos(d) + north * Math.sin(d)) * k;
+          const n2 = (north * Math.cos(d) - east * Math.sin(d)) * k;
+          ex = ox + e2 / mpp.x; ey = oy - n2 / mpp.y;
+        } else {
+          const off = Geo.azimuthOffsetPx(observerPos.lat, v.z, rayAz, STEER_MIN_M);
+          ex = ox + off.dx; ey = oy + off.dy;
+        }
+        strokeHaloLine(ctx, ox, oy, ex, ey, COLORS.steer, []);
+        if (info) info.ray = { azimuth: rayAz, x0: ox, y0: oy, x1: ex, y1: ey };
+      }
+    }
+    if (lm.mark) drawMark(ctx, mx, my, lm.label || '');
+    if (hold) {
+      // кольцо-отсчёт вокруг пальца: замкнётся — встанет метка
+      const p = Math.min(1, (Date.now() - hold.t0) / HOLD_MS);
+      ctx.beginPath();
+      ctx.arc(hold.x, hold.y, HOLD_RING_PX, 0, 2 * Math.PI);
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.45)';
+      ctx.lineWidth = 6;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(hold.x, hold.y, HOLD_RING_PX, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * p);
+      ctx.strokeStyle = COLORS.landmark;
+      ctx.lineWidth = 4;
+      ctx.stroke();
+      if (info) info.hold = { x: hold.x, y: hold.y, progress: p };
+    }
+    ctx.restore();
+    if (dbg) dbg.landmark = info;
+  }
+
+  /** Точка указателя в координатах контейнера карты */
+  function pointerXY(e) {
+    const r = containerEl.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  }
+
+  function cancelHold() {
+    if (!hold) return;
+    clearTimeout(hold.timer);
+    hold = null;
+    render();
+  }
+
+  /** Палец продержался HOLD_MS: метка — там, где он сейчас; один короткий отклик вибрации */
+  function fireHold() {
+    if (!hold || !map || !lm) return;
+    const h = hold;
+    hold = null;
+    const ll = map.containerPointToLatLng([h.x, h.y]);
+    const lon = ((ll.lng + 540) % 360) - 180;
+    lm.mark = { lat: ll.lat, lon: lon };
+    if (navigator.vibrate) {
+      try { navigator.vibrate(HOLD_VIBRATE_MS); } catch (e) { /* вибрации нет — метка всё равно ставится */ }
+    }
+    render();
+    if (typeof lm.onMark === 'function') lm.onMark({ lat: ll.lat, lon: lon, zoom: map.getZoom() });
+  }
+
+  function holdFrame() {
+    if (!hold) return;
+    render();
+    requestAnimationFrame(holdFrame);
+  }
+
+  function onHoldDown(e) {
+    if (e.isPrimary) pointersDown.clear();   // первый палец: прежние (потерянные) касания не в счёт
+    pointersDown.add(e.pointerId);
+    if (!lm || lm.mode !== 'pick' || !map) return;
+    // второй палец (щипок) или не левая кнопка мыши — не долгое касание
+    if (pointersDown.size > 1 || (e.pointerType === 'mouse' && e.button !== 0)) {
+      cancelHold();
+      return;
+    }
+    if (hold) clearTimeout(hold.timer);
+    const p = pointerXY(e);
+    hold = { id: e.pointerId, x0: p.x, y0: p.y, x: p.x, y: p.y, t0: Date.now(), timer: setTimeout(fireHold, HOLD_MS) };
+    requestAnimationFrame(holdFrame);
+  }
+
+  function onHoldMove(e) {
+    if (!hold || e.pointerId !== hold.id) return;
+    const p = pointerXY(e);
+    hold.x = p.x;
+    hold.y = p.y;
+    if (Math.hypot(p.x - hold.x0, p.y - hold.y0) > HOLD_MOVE_PX) cancelHold();
+  }
+
+  function onHoldEnd(e) {
+    pointersDown.delete(e.pointerId);
+    if (hold && e.pointerId === hold.id) cancelHold();
+  }
+
+  // долгое касание не должно открывать меню браузера
+  function onHoldContextMenu(e) {
+    if (lm) e.preventDefault();
+  }
+
+  /** Вид при входе в режим ориентира: своя точка на «уровне ориентира», а если метка есть — и она в кадре */
+  function landmarkEntryView() {
+    if (!map) return;
+    if (lm.mark && observerPos) {
+      wantedView = null;
+      const bounds = L.latLngBounds([[observerPos.lat, observerPos.lon], [lm.mark.lat, lm.mark.lon]]);
+      // снизу карту закрывает панель ориентира — там поле больше
+      map.fitBounds(bounds, {
+        paddingTopLeft: L.point(40, 60),
+        paddingBottomRight: L.point(70, Math.min(260, Math.round(height * 0.45))),
+        maxZoom: 18,
+        animate: false
+      });
+      return;
+    }
+    if (lm.mark) {
+      setView(lm.mark.lat, lm.mark.lon, 17);
+      return;
+    }
+    if (observerPos) {
+      setView(observerPos.lat, observerPos.lon,
+        Geo.landmarkZoom(observerPos.lat, width, height, Math.ceil(map.getMinZoom()), MAX_ZOOM));
+      return;
+    }
+    setView(20, 0, minZoomArg());
+  }
+
+  /** Режим ориентира: обновить метку, подпись, луч подруливания (map.js) */
+  function setLandmark(patch) {
+    if (!lm || !patch) return false;
+    Object.keys(patch).forEach((k) => { lm[k] = patch[k]; });
+    render();
+    return true;
   }
 
   /** Кадр: при надобности перестроить контуры, нарисовать оба холста */
@@ -1414,7 +1647,11 @@
     if (cache) buildFootprints(cache);
 
     // Координаты пришли уже после входа, а карту ещё не трогали — показать и спутник, и пользователя
-    if (!hadObserver && observerPos && !userInteracted && !noradIdsChanged) fitEntryView();
+    // (в режиме ориентира — своё место на «уровне ориентира»)
+    if (!hadObserver && observerPos && !userInteracted && !noradIdsChanged) {
+      if (lm) landmarkEntryView();
+      else fitEntryView();
+    }
 
     render();
   }
@@ -1511,10 +1748,14 @@
   /**
    * Инициализация карты в контейнере
    */
-  async function initMapRender(container) {
+  async function initMapRender(container, opts) {
     if (!container || !window.L || !window.d3 || !Geo) return;
     if (map) destroyMapRender();
     const gen = ++generation;
+    // Режим ориентира (карта поверх AR, map.js): метка долгим касанием, луч подруливания
+    lm = (opts && opts.landmark) ? Object.assign({ label: '', steer: null }, opts.landmark) : null;
+    hold = null;
+    pointersDown.clear();
 
     containerEl = container;
     width = Math.max(container.clientWidth, 1);
@@ -1564,6 +1805,14 @@
     ['pointerdown', 'touchstart', 'wheel'].forEach((type) => {
       container.addEventListener(type, markInteraction, { passive: true });
     });
+    if (lm) {
+      container.addEventListener('pointerdown', onHoldDown);
+      container.addEventListener('pointermove', onHoldMove);
+      container.addEventListener('contextmenu', onHoldContextMenu);
+      // палец могут поднять и над другой частью экрана — конец касания ловится на всём окне
+      window.addEventListener('pointerup', onHoldEnd);
+      window.addEventListener('pointercancel', onHoldEnd);
+    }
 
     const ts = tileSources();
     applySource(ts ? ts.getSelectedId() : null);
@@ -1590,7 +1839,8 @@
       dispatchFocusChange();
       fastLoop();
     }
-    fitEntryView();
+    if (lm) landmarkEntryView();
+    else fitEntryView();
     fastLoopId = setInterval(fastLoop, FAST_LOOP_MS);
     slowLoopId = setInterval(slowLoop, SLOW_LOOP_MS);
 
@@ -1623,7 +1873,15 @@
       ['pointerdown', 'touchstart', 'wheel'].forEach((type) => {
         containerEl.removeEventListener(type, markInteraction);
       });
+      containerEl.removeEventListener('pointerdown', onHoldDown);
+      containerEl.removeEventListener('pointermove', onHoldMove);
+      containerEl.removeEventListener('contextmenu', onHoldContextMenu);
     }
+    window.removeEventListener('pointerup', onHoldEnd);
+    window.removeEventListener('pointercancel', onHoldEnd);
+    if (hold) { clearTimeout(hold.timer); hold = null; }
+    pointersDown.clear();
+    lm = null;
     if (clearFocusTimer) {
       clearTimeout(clearFocusTimer);
       clearFocusTimer = null;
@@ -1675,7 +1933,7 @@
   /** Снимок состояния для прибора проверки: что и где нарисовано в текущем кадре */
   function debugState() {
     if (!map) return null;
-    const dbg = { observer: null, sats: [], rings: [], line: null };
+    const dbg = { observer: null, sats: [], rings: [], line: null, landmark: null };
     render(dbg);
     const v = viewParams();
     const notice = document.getElementById('mapNotice');
@@ -1697,6 +1955,7 @@
       sats: dbg.sats,
       rings: dbg.rings,
       line: dbg.line,
+      landmark: dbg.landmark,
       tiles: tileStats ? JSON.parse(JSON.stringify(tileStats)) : null,
       notice: notice && !notice.hidden ? notice.textContent : '',
       zoomAnimating: zoomAnimating,
@@ -1718,6 +1977,11 @@
     goToObserver: goToObserver,
     goToSatellite: goToSatellite,
     zoomBy: zoomBy,
-    debugState: debugState
+    debugState: debugState,
+    // режим ориентира (карта поверх AR): метка, подпись, луч подруливания; снимок — только для чтения
+    setLandmark: setLandmark,
+    getLandmark: function () { return lm ? { mode: lm.mode, mark: lm.mark ? Object.assign({}, lm.mark) : null,
+      steer: lm.steer ? Object.assign({}, lm.steer) : null, holding: !!hold } : null; },
+    isScheme: isScheme
   };
 })();

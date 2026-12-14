@@ -2,6 +2,8 @@
  * SatContact — Модуль 2: Интерактивная карта (map.js)
  * Телеметрия, NORAD-фокус, HUD, кнопки карты и её настройки (источник подложки, кеш снимков).
  * Координаты — из SatContactGps.
+ * Режим ориентира (initMap({ landmark })) — карта поверх открытого AR: выбор ориентира для калибровки долгим
+ * касанием, азимут числом, подруливание лучом; без спутников. Что годно для калибровки — решает AR (assess).
  */
 (function () {
   'use strict';
@@ -36,6 +38,21 @@
   let mapSettings, mapSourceSelect, mapCacheLimit, mapCacheUsage, mapCacheStatus, mapCacheRows;
   let toolsBound = false;
   let usageTimerId = null;
+  let mapSession = 0;                // растёт при каждом входе и выходе: запоздавший вход уже закрытой карты не создаёт
+
+  /* ====== Режим ориентира (калибровка AR «по карте») ======
+     landmarkMode — параметры от AR через app.js: { mode: 'pick' | 'steer', landmark, assess(candidate), heading(),
+     onClose(result) }; null — обычная карта. */
+  const LANDMARK_TOUCH_PX = 8;       // палец ставит метку с ошибкой около ±8 px (5–10 px, recomendacia.md, 5.6)
+  const LANDMARK_TOUCH_WARN_DEG = 0.3; // ошибка от пальца больше — совет приблизить карту
+  const STEER_REFRESH_MS = 100;      // луч подруливания следует за телефоном не чаще
+  let landmarkMode = null;
+  let landmarkMark = null;           // метка: { lat, lon, zoom, sourceId }
+  let steerOffset = 0;               // подруливание: поворот луча, градусы
+  let steerTimerId = null;
+  let landmarkBound = false;
+  let numberError = '';              // поле «азимут числом»: что не так с введённым
+  let lmPanel, lmHint, lmInfo, lmPlace, lmWarn, lmSteerRow, lmAccept, lmCancel, lmNumberRow, lmAzInput, lmAzBtn;
 
   /* ====== Кнопки карты и настройки ====== */
 
@@ -430,6 +447,7 @@
     if (window.SatContactMapRender && typeof window.SatContactMapRender.update === 'function') {
       window.SatContactMapRender.update();
     }
+    if (landmarkMode) refreshLandmarkPanel();     // место и его точность меняют азимут на метку и предупреждения
   }
 
   /* ====== HUD Telemetry ====== */
@@ -480,6 +498,7 @@
     hudTimerId = setInterval(() => {
       updateHudTelem();
       updateGpsStatusRow();
+      if (landmarkMode && landmarkMode.mode === 'pick') refreshLandmarkPanel();
     }, HUD_UPDATE_MS);
   }
 
@@ -490,10 +509,227 @@
     }
   }
 
+  /* ====== Режим ориентира: калибровка AR «по карте» ====== */
+
+  function mapRender() { return window.SatContactMapRender || null; }
+  function wrap180(x) { return ((x + 180) % 360 + 360) % 360 - 180; }
+  /** 123.44 → «123,4°» */
+  function fmtDeg(x) { return (((x % 360) + 360) % 360).toFixed(1).replace('.', ',') + '°'; }
+  /** +3 → «+3°», −2.5 → «−2,5°» */
+  function fmtSigned(x) {
+    const r = Math.round(x * 10) / 10;
+    return (r > 0 ? '+' : r < 0 ? '−' : '') + String(Math.abs(r)).replace('.', ',') + '°';
+  }
+
+  function bindLandmarkPanel() {
+    lmPanel = document.getElementById('mapLandmarkPanel');
+    lmHint = document.getElementById('mapLandmarkHint');
+    lmInfo = document.getElementById('mapLandmarkInfo');
+    lmPlace = document.getElementById('mapLandmarkPlace');
+    lmWarn = document.getElementById('mapLandmarkWarn');
+    lmSteerRow = document.getElementById('mapLandmarkSteer');
+    lmAccept = document.getElementById('mapLandmarkAccept');
+    lmCancel = document.getElementById('mapLandmarkCancel');
+    lmNumberRow = document.getElementById('mapLandmarkNumber');
+    lmAzInput = document.getElementById('mapLandmarkAzInput');
+    lmAzBtn = document.getElementById('mapLandmarkAzBtn');
+    if (landmarkBound || !lmPanel) return;
+    landmarkBound = true;
+    if (lmAccept) lmAccept.addEventListener('click', onLandmarkAccept);
+    if (lmCancel) lmCancel.addEventListener('click', () => closeLandmark(null));
+    if (lmAzBtn) lmAzBtn.addEventListener('click', onLandmarkNumber);
+    if (lmAzInput) {
+      lmAzInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') onLandmarkNumber(); });
+      lmAzInput.addEventListener('input', () => {
+        if (!landmarkMode || !numberError) return;
+        numberError = '';
+        refreshLandmarkPanel();
+      });
+    }
+    if (lmSteerRow) {
+      Array.prototype.forEach.call(lmSteerRow.querySelectorAll('[data-steer]'), (btn) => {
+        btn.addEventListener('click', () => {
+          if (!landmarkMode || landmarkMode.mode !== 'steer') return;
+          steerOffset = wrap180(steerOffset + Number(btn.dataset.steer));
+          refreshSteer();
+        });
+      });
+    }
+  }
+
+  /** Закрыть карту ориентира: result уходит в AR (app.js закрывает карту и возвращает экран AR). */
+  function closeLandmark(result) {
+    if (!landmarkMode) return;
+    const done = landmarkMode.onClose;
+    if (typeof done === 'function') done(result || null);
+  }
+
+  /** Метка поставлена долгим касанием (map-render.js): запомнить и показать азимут и расстояние. */
+  function onLandmarkMark(mark) {
+    if (!landmarkMode || landmarkMode.mode !== 'pick') return;
+    const r = mapRender();
+    landmarkMark = { lat: mark.lat, lon: mark.lon, zoom: mark.zoom, sourceId: r ? r.getSourceId() : null };
+    refreshLandmarkPanel();
+  }
+
+  function onLandmarkAccept() {
+    if (!landmarkMode) return;
+    if (landmarkMode.mode === 'steer') {
+      if (lmAccept && lmAccept.disabled) return;
+      closeLandmark({ kind: 'steer', offset: steerOffset });
+      return;
+    }
+    if (!landmarkMark || (lmAccept && lmAccept.disabled)) return;
+    closeLandmark({ kind: 'point', lat: landmarkMark.lat, lon: landmarkMark.lon, sourceId: landmarkMark.sourceId });
+  }
+
+  /** Азимут числом: 0…360 от географического севера; запятая или точка. */
+  function parseAzimuth(text) {
+    const t = String(text || '').trim().replace(',', '.').replace(/°$/, '').trim();
+    if (!/^\d+(\.\d+)?$/.test(t)) return null;
+    const v = Number(t);
+    if (!(v >= 0 && v <= 360)) return null;
+    return v === 360 ? 0 : v;
+  }
+
+  function onLandmarkNumber() {
+    if (!landmarkMode || landmarkMode.mode !== 'pick' || !lmAzInput) return;
+    const v = parseAzimuth(lmAzInput.value);
+    if (v === null) {
+      numberError = 'Азимут — число от 0 до 360 (градусы от севера по часовой стрелке).';
+      refreshLandmarkPanel();
+      return;
+    }
+    closeLandmark({ kind: 'azimuth', azimuth: v });
+  }
+
+  /** Текст панели ориентира: подсказка, азимут и расстояние до метки, место, предупреждения, «Принять». */
+  function refreshLandmarkPanel() {
+    if (!landmarkMode || !lmPanel) return;
+    const r = mapRender();
+    const steer = landmarkMode.mode === 'steer';
+    const place = typeof landmarkMode.place === 'function' ? landmarkMode.place() : '';
+    const hints = [];
+    const warns = [];
+    let info = '';
+    let canAccept = false;
+    if (steer) {
+      return refreshSteer();
+    }
+    hints.push(landmarkMark
+      ? 'Другой ориентир — снова палец на 3 секунды.'
+      : 'Держите палец на ориентире 3 секунды — встанет метка. Ориентир — вышка, труба, угол дома, лучше дальше 1 км; ' +
+        'метку ставьте на основание предмета.');
+    if (r && r.isScheme && r.isScheme()) hints.push('На «Схеме» предметов не видно — выберите снимки: ⚙ → «Карта».');
+    if (landmarkMark) {
+      const a = landmarkMode.assess({ kind: 'point', lat: landmarkMark.lat, lon: landmarkMark.lon });
+      info = 'Ориентир: ' + (a.text || 'азимут не посчитать');
+      if (a.block) warns.push(a.block);
+      (a.warnings || []).forEach((w) => warns.push(w));
+      // палец ставит метку с ошибкой около ±8 px: на мелком приближении это много
+      const G = window.SatContactMapGeo;
+      if (a.distance && G && isFinite(landmarkMark.zoom)) {
+        const touchM = LANDMARK_TOUCH_PX * G.metersPerPixel(landmarkMark.lat, landmarkMark.zoom).x;
+        const errDeg = Math.atan(touchM / a.distance) * 180 / Math.PI;
+        if (errDeg > LANDMARK_TOUCH_WARN_DEG) {
+          warns.push('На этом приближении палец ставит метку с точностью около ±' + Math.round(touchM) + ' м — это до ' +
+            errDeg.toFixed(errDeg < 10 ? 1 : 0).replace('.', ',') + '°. Приблизьте карту и поставьте метку заново.');
+        }
+      }
+      canAccept = !!a.usable;
+      if (r) r.setLandmark({ label: a.text || '' });
+    }
+    if (numberError) warns.push(numberError);
+    if (lmHint) lmHint.textContent = hints.join(' ');
+    if (lmInfo) { lmInfo.textContent = info; lmInfo.hidden = !info; }
+    if (lmPlace) lmPlace.textContent = 'Ваше место: ' + (place || 'нет координат');
+    if (lmWarn) { lmWarn.textContent = warns.join(' '); lmWarn.hidden = !warns.length; }
+    if (lmAccept) { lmAccept.textContent = 'Принять'; lmAccept.disabled = !canAccept; }
+    if (lmSteerRow) lmSteerRow.hidden = true;
+    if (lmNumberRow) lmNumberRow.hidden = false;
+  }
+
+  /** Подруливание: луч от своей точки = курс оси камеры по датчику + поворот; ориентир — метка или азимут числом. */
+  function refreshSteer() {
+    if (!landmarkMode || landmarkMode.mode !== 'steer') return;
+    const r = mapRender();
+    const heading = typeof landmarkMode.heading === 'function' ? landmarkMode.heading() : null;
+    const coords = window.SatContactGps ? window.SatContactGps.getCoords() : null;
+    const a = landmarkMode.assess(null);
+    const warns = [];
+    const ray = heading === null ? null : heading + steerOffset;
+    if (r) r.setLandmark({ steer: ray === null ? null : { azimuth: ray } });
+    let info = '';
+    if (ray !== null && a.azimuth !== null) {
+      info = 'Луч ' + fmtDeg(ray) + ' · ориентир ' + fmtDeg(a.azimuth) + ' · поворот ' + fmtSigned(steerOffset);
+    } else if (ray !== null) {
+      info = 'Луч ' + fmtDeg(ray) + ' · поворот ' + fmtSigned(steerOffset);
+    }
+    if (heading === null) warns.push('Датчики движения молчат — луча нет.');
+    if (!coords) warns.push('Нет координат — луч не от чего строить.');
+    if (a.block) warns.push(a.block);
+    if (lmHint) {
+      lmHint.textContent = 'Держите телефон направленным на ориентир и поворачивайте луч кнопками, пока он не пройдёт ' +
+        'через ориентир. Минус — против часовой стрелки.';
+    }
+    if (lmInfo) { lmInfo.textContent = info; lmInfo.hidden = !info; }
+    if (lmPlace) lmPlace.textContent = 'Ваше место: ' + ((typeof landmarkMode.place === 'function' && landmarkMode.place()) || 'нет координат');
+    if (lmWarn) { lmWarn.textContent = warns.join(' '); lmWarn.hidden = !warns.length; }
+    if (lmAccept) {
+      lmAccept.textContent = 'Зафиксировать';
+      lmAccept.disabled = !(heading !== null && coords && a.usable);
+    }
+    if (lmSteerRow) lmSteerRow.hidden = false;
+    if (lmNumberRow) lmNumberRow.hidden = true;
+  }
+
+  function stopSteerTimer() {
+    if (steerTimerId) { clearInterval(steerTimerId); steerTimerId = null; }
+  }
+
+  /** Войти в режим ориентира или выйти из него (opts — null): панель, что спрятать, начальная метка. */
+  function setLandmarkMode(opts) {
+    stopSteerTimer();
+    landmarkMode = opts || null;
+    landmarkMark = null;
+    steerOffset = 0;
+    numberError = '';
+    bindLandmarkPanel();
+    if (lmPanel) lmPanel.hidden = !landmarkMode;
+    if (lmAzInput) lmAzInput.value = '';
+    if (!landmarkMode) return;
+    // Ориентир, ещё годный отсюда, виден сразу: его можно принять снова или поставить другой
+    const cur = landmarkMode.landmark;
+    const usable = cur ? landmarkMode.assess(null).usable : false;
+    if (cur && usable && cur.kind === 'point') {
+      landmarkMark = { lat: cur.lat, lon: cur.lon, zoom: NaN, sourceId: cur.sourceId || null };
+    }
+    if (cur && usable && cur.kind === 'azimuth' && lmAzInput) lmAzInput.value = String(Math.round(cur.azimuth * 10) / 10).replace('.', ',');
+    if (landmarkMode.mode === 'steer') steerTimerId = setInterval(refreshSteer, STEER_REFRESH_MS);
+  }
+
+  /** Параметры режима ориентира для map-render.js: что рисовать и куда сообщить о новой метке. */
+  function landmarkRenderOptions() {
+    if (!landmarkMode) return undefined;
+    const cur = landmarkMode.landmark;
+    const usable = cur ? landmarkMode.assess(null).usable : false;
+    return {
+      landmark: {
+        mode: landmarkMode.mode,
+        mark: landmarkMark ? { lat: landmarkMark.lat, lon: landmarkMark.lon } : null,
+        // ориентир числом при подруливании — линия по его азимуту от своей точки
+        targetAzimuth: (usable && cur.kind === 'azimuth') ? cur.azimuth : null,
+        onMark: onLandmarkMark
+      }
+    };
+  }
+
   /* ====== Init / Cleanup ====== */
 
   window.initMap = function (options) {
-    const { noradIds = [], satelliteName, noradIdToName = {} } = options || {};
+    // Режим ориентира: карта поверх AR, без спутников (app.js, openLandmarkPicker)
+    const landmarkOpts = options && options.landmark ? options.landmark : null;
+    const { noradIds = [], satelliteName, noradIdToName = {} } = landmarkOpts ? {} : (options || {});
     initialNoradIds = [...new Set((noradIds || []).map((id) => String(id)).filter(Boolean))];
     currentNoradIds = initialNoradIds.slice();
     focusedNoradIds = [];
@@ -537,6 +773,8 @@
     }
 
     updateGpsStatusRow();
+    setLandmarkMode(landmarkOpts);
+    const session = ++mapSession;
 
     (async function () {
       try {
@@ -546,14 +784,17 @@
       } catch (e) {
         console.warn('map.js: не удалось загрузить TLE', e);
       }
+      if (session !== mapSession) return;    // карту закрыли, пока шла загрузка
       startHudUpdate();
       if (window.SatContactMapRender && mapCanvas) {
-        window.SatContactMapRender.init(mapCanvas);
+        window.SatContactMapRender.init(mapCanvas, landmarkRenderOptions());
       }
+      if (landmarkMode) refreshLandmarkPanel();
     })();
   };
 
   window.cleanupMap = function () {
+    mapSession += 1;
     stopHudUpdate();
     unbindMapFocusTelemetry();
     setSettingsOpen(false);
@@ -562,9 +803,11 @@
     if (manualBtnFeedbackTimerId) { clearTimeout(manualBtnFeedbackTimerId); manualBtnFeedbackTimerId = null; }
 
     if (window.SatContactGps) {
-      window.SatContactGps.enterCooldown();
+      // Карта ориентира открыта поверх AR: приёмник GPS держит AR — в ожидание его не переводить
+      if (!landmarkMode) window.SatContactGps.enterCooldown();
       window.SatContactGps.offChange(gpsChangeHandler);
     }
+    setLandmarkMode(null);
 
     setMapShowAllButtonState(false);
     focusedNoradIds = [];
