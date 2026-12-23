@@ -62,6 +62,7 @@
   let activeTab = 'board';      // открытая вкладка страницы: 'board', 'chat' или 'more'
   let chatPaused = false;       // опрос чата остановлен после 5 минут без действий
   let resumeListing = null;     // идущий полный листинг после паузы: отправка сообщения ждёт его конца
+  let feedLoads = 0;            // сколько загрузок ленты идёт сейчас (первое открытие «Чата», «Обновить»)
 
   // ═══════════════════════════════════════════
   // DOM REFERENCES
@@ -242,7 +243,8 @@
     if (name === 'chat') enterChat();
   }
 
-  // Вкладка «Чат» открыта: первый раз — загрузка ленты, повторно — полный листинг; опрос идёт
+  // Вкладка «Чат» открыта: первый раз — загрузка ленты, повторно — полный листинг (если загрузка ленты ещё
+  // идёт, он не начинается — см. checkForNewMessagesFull); опрос идёт
   function enterChat() {
     if (!chatLoaded) {
       chatLoaded = true;
@@ -519,6 +521,7 @@
   }
 
   async function fetchAndRenderFeed() {
+    feedLoads++;
     if (els.chatLoader) els.chatLoader.hidden = false;
     if (els.chatEmpty) els.chatEmpty.hidden = true;
 
@@ -534,6 +537,7 @@
     } catch (err) {
       console.error('Feed load error:', err);
     } finally {
+      feedLoads--;
       if (els.chatLoader) els.chatLoader.hidden = true;
     }
   }
@@ -1299,6 +1303,10 @@
   }
 
   async function checkForNewMessagesFull() {
+    // Пока идёт загрузка ленты (первое открытие «Чата», «Обновить»), полный листинг не начинается: загрузка сама
+    // берёт свежий листинг. Два листинга вперемешку — например, быстро «Чат» → «Доска» → «Чат» — ставили
+    // сообщения в ленту дважды.
+    if (feedLoads > 0) return;
     try {
       var prevMsgSet = new Set(allFileNames);
       var prevDmSet = new Set(allDmFiles);
