@@ -157,6 +157,7 @@
     allFileNames = [];
     loadedMessages = [];
     renderedSet.clear();
+    dropPersonalDraft();
     pendingMedia = null;
     pendingAttach = null;
     editingFilename = null;
@@ -267,8 +268,18 @@
   // Закрытая вкладка «Чат» прячет превью ответа и файла — значит, сбрасываются и сами выбранный ответ, адресат и
   // приложенный файл: иначе следующее сообщение ушло бы ответом, личным или с файлом, которых уже не видно
   function clearPendingOnLeave() {
+    dropPersonalDraft();
     clearPending();
     updateSendBtnState();
+  }
+
+  // Выбран личный адресат (🔒 или ответ на личное сообщение), и его сбрасывает не сам человек — уход с вкладки
+  // «Чат» или кнопка «Назад»: набранный для него текст убирается вместе с адресатом. Иначе после возврата тот же
+  // текст ушёл бы публичным сообщением. Публичный ответ и текст без адресата остаются в поле, как были.
+  function dropPersonalDraft() {
+    if (!(pendingReply && pendingReply.isDm) || !els.textInput) return;
+    els.textInput.value = '';
+    els.textInput.style.height = '';
   }
 
   // Чат открыт и страница новостей на экране
