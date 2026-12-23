@@ -68,10 +68,13 @@ body {
   margin-bottom: 6px;
 }
 
-/* ---------- News button (Module 4 entry) ---------- */
+/* ---------- News button (Module 4 entry): значок шестерёнки, для пальца не меньше 40×40 ---------- */
 .btn--news {
-  font-weight: 600;
-  letter-spacing: 0.05em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  min-height: 40px;
   background: rgba(82, 136, 193, 0.15);
   border-color: rgba(82, 136, 193, 0.3);
   color: var(--text-secondary);
@@ -84,6 +87,12 @@ body {
   border-color: var(--accent);
   color: var(--text-primary);
   outline: none;
+}
+
+.btn--news__icon {
+  display: block;
+  width: 22px;
+  height: 22px;
 }
 
 .btn--news.btn--news-updated {
@@ -1935,6 +1944,9 @@ body {
   flex-direction: column;
   background: var(--bg-app);
   padding-top: var(--safe-top);
+  --news-page: #1a2530;      /* страница под вкладками; активная вкладка — того же цвета */
+  --news-tabstrip: #0a0f14;  /* полоса вкладок */
+  --news-tab-idle: #131a22;  /* неактивная вкладка: темнее страницы */
 }
 
 .news-view[hidden] {
@@ -2008,46 +2020,114 @@ body {
   outline: none;
 }
 
-/* ---------- Body (board area, scrollable) ---------- */
+/* ---------- Tabs: «Доска», «Чат», «…» — ряд вкладок, как в браузере ---------- */
+.news-view__tabs {
+  flex-shrink: 0;
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  padding: 6px 12px 0;
+  background: var(--news-tabstrip);
+}
+
+.news-view__tab {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 220px;
+  height: 40px;
+  padding: 0 10px;
+  font-size: 0.875rem;
+  font-family: var(--font-sans);
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: var(--news-tab-idle);
+  border: none;
+  border-radius: 10px 10px 0 0;
+  cursor: pointer;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.news-view__tab--more {
+  flex: 0 0 56px;
+}
+
+/* Подсветка под курсором — только там, где курсор есть: на телефоне она «залипала» бы после касания */
+@media (hover: hover) {
+  .news-view__tab:hover {
+    color: var(--text-primary);
+  }
+}
+
+.news-view__tab:focus {
+  outline: none;
+}
+
+.news-view__tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.news-view__tab--active {
+  color: var(--text-primary);
+  font-weight: 600;
+  background: var(--news-page);
+  cursor: default;
+}
+
+/* Скруглённые «ушки» у основания активной вкладки: она переходит в страницу без угла */
+.news-view__tab--active::before,
+.news-view__tab--active::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  width: 8px;
+  height: 8px;
+  pointer-events: none;
+}
+
+.news-view__tab--active::before {
+  left: -8px;
+  background: radial-gradient(circle at 0 0, transparent 7.5px, var(--news-page) 8px);
+}
+
+.news-view__tab--active::after {
+  right: -8px;
+  background: radial-gradient(circle at 100% 0, transparent 7.5px, var(--news-page) 8px);
+}
+
+/* Панели вкладок: на экране одна, остальные скрыты атрибутом hidden */
+.news-view__body[hidden],
+.news-view__chat[hidden],
+.news-view__more[hidden] {
+  display: none !important;
+}
+
+/* ---------- Body (панель вкладки «Доска», прокручивается) ---------- */
 .news-view__body {
-  flex: 0 1 auto;
+  flex: 1 1 0;
   overflow-y: auto;
   overflow-x: hidden;
   -webkit-overflow-scrolling: touch;
   min-height: 0;
+  background: var(--news-page);
+}
+
+/* ---------- Третья вкладка: пустая заготовка ---------- */
+.news-view__more {
+  flex: 1 1 0;
+  min-height: 0;
+  background: var(--news-page);
 }
 
 /* ---------- Board ---------- */
 .news-view__board {
-  background: #1a2530;
-  border-bottom: 1px solid #2a3a4a;
   padding: 0;
 }
 
-.news-view__board-toggle {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  padding: 12px 14px;
-  font-size: 0.8125rem;
-  font-family: var(--font-sans);
-  font-weight: 600;
-  color: var(--text-primary);
-  background: transparent;
-  border: none;
-  cursor: pointer;
-  text-align: left;
-}
-
-.news-view__board-toggle:hover,
-.news-view__board-toggle:focus {
-  background: rgba(82, 136, 193, 0.1);
-  outline: none;
-}
-
 .news-view__board-content {
-  padding: 0 14px 12px;
+  padding: 12px 14px;
   font-size: 0.875rem;
   color: var(--text-primary);
   line-height: 1.5;
@@ -2064,52 +2144,20 @@ body {
   text-decoration: underline;
 }
 
-.news-view__board--collapsed .news-view__board-content {
-  display: none;
-}
-
 .news-view__loading {
   color: var(--text-secondary);
   font-style: italic;
   margin: 0;
 }
 
-/* ---------- Chat (flex child of newsView) ---------- */
+/* ---------- Chat (панель вкладки «Чат»: лента прокручивается, поле ввода прижато к низу) ---------- */
 .news-view__chat {
   display: flex;
   flex-direction: column;
   flex: 1 1 0;
   min-height: 0;
-  background: #1a2530;
-  border-top: 1px solid #2a3a4a;
+  background: var(--news-page);
   padding: 0;
-}
-
-.news-view__chat--collapsed {
-  flex: 0 0 auto;
-}
-
-.news-view__chat-toggle {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  padding: 12px 14px;
-  font-size: 0.8125rem;
-  font-family: var(--font-sans);
-  font-weight: 600;
-  color: var(--text-primary);
-  background: transparent;
-  border: none;
-  cursor: pointer;
-  text-align: left;
-}
-
-.news-view__chat-toggle:hover,
-.news-view__chat-toggle:focus {
-  background: rgba(82, 136, 193, 0.1);
-  outline: none;
 }
 
 .news-view__chat-content {
@@ -2121,11 +2169,15 @@ body {
   padding: 0 0 8px;
 }
 
-.news-view__chat--collapsed .news-view__chat-content,
-.news-view__chat--collapsed .news-view__reply-preview,
-.news-view__chat--collapsed .news-view__input-bar,
-.news-view__chat--collapsed .news-view__preview {
-  display: none;
+/* Чат на паузе (5 минут без действий): строка над полем ввода */
+.news-view__chat-paused {
+  flex-shrink: 0;
+  padding: 6px 12px;
+  font-size: 0.8125rem;
+  line-height: 1.3;
+  text-align: center;
+  color: #ffcc80;
+  background: #2a3a4a;
 }
 
 .news-view__chat-loader {
@@ -2352,7 +2404,7 @@ body {
   align-items: center;
   gap: 4px;
   padding: 8px 12px;
-  background: var(--bg-app);
+  background: var(--news-page);
   position: sticky;
   top: 0;
   z-index: 10;
@@ -2667,8 +2719,34 @@ body {
   padding: 28px 24px;
   width: 90%;
   max-width: 340px;
+  max-height: calc(100% - 16px);
+  overflow-y: auto;
   text-align: center;
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
+}
+
+/* Кнопка «✕»: закрыть окно входа, не входя */
+.news-view__auth-close {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  font-size: 1.125rem;
+  line-height: 1;
+  color: var(--text-secondary);
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.news-view__auth-close:hover,
+.news-view__auth-close:focus {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.08);
+  outline: none;
 }
 
 .news-view__auth-box h3 {
@@ -2890,9 +2968,47 @@ body {
   border-radius: 4px;
 }
 
+/* ---------- Низкое окно (телефон боком, открытая клавиатура): шапка и вкладки ниже ---------- */
+@media (max-height: 420px) {
+  .news-view__header {
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+
+  .news-view__tabs {
+    padding-top: 4px;
+  }
+
+  .news-view__tab {
+    height: 34px;
+  }
+
+  .news-view__auth-box {
+    padding: 14px 24px;
+  }
+
+  .news-view__auth-box h3 {
+    margin-bottom: 10px;
+  }
+
+  .news-view__auth-btn {
+    margin-top: 10px;
+    padding: 9px;
+  }
+
+  .news-view__auth-hint {
+    margin-top: 8px;
+  }
+}
+
 /* ---------- Responsive (tablet/desktop) ---------- */
 @media (min-width: 600px) {
-  .news-view__body {
+  .news-view__tabs {
+    padding-left: max(12px, calc((100% - 720px) / 2));
+    padding-right: max(12px, calc((100% - 720px) / 2));
+  }
+
+  .news-view__board {
     max-width: 720px;
     margin: 0 auto;
     width: 100%;

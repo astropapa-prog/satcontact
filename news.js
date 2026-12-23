@@ -31,7 +31,6 @@
   const LS_CALLSIGN_KEY   = 'satcontact_news_callsign';
   const LS_HASH_KEY       = 'satcontact_news_hash';
   const SS_LISTING_KEY    = 'satcontact_chat_listing';
-  const LS_BOARD_COLLAPSED = 'satcontact_board_collapsed';
 
   // ═══════════════════════════════════════════
   // STATE
@@ -60,6 +59,9 @@
   let inactivityTimer = null;
   let lastListedKey = '';
   let eventsBound = false;
+  let activeTab = 'board';      // открытая вкладка страницы: 'board', 'chat' или 'more'
+  let chatPaused = false;       // опрос чата остановлен после 5 минут без действий
+  let resumeListing = null;     // идущий полный листинг после паузы: отправка сообщения ждёт его конца
 
   // ═══════════════════════════════════════════
   // DOM REFERENCES
@@ -83,18 +85,20 @@
 
     els = {
       body:           document.getElementById('newsBody'),
-      boardToggle:    document.getElementById('newsBoardToggle'),
-      boardArrow:     document.getElementById('newsBoardArrow'),
+      tabs:           document.getElementById('newsTabs'),
+      boardTab:       document.getElementById('newsBoardToggle'),
+      chatTab:        document.getElementById('newsChatToggle'),
+      moreTab:        document.getElementById('newsMoreToggle'),
+      morePanel:      document.getElementById('newsMore'),
       boardContent:   document.getElementById('boardContent'),
-      boardSection:   document.getElementById('newsBoard'),
-      chatToggle:     document.getElementById('newsChatToggle'),
-      chatArrow:      document.getElementById('newsChatArrow'),
       chatContent:    document.getElementById('chatContent'),
       chatSection:    document.getElementById('newsChat'),
       chatFeed:       document.getElementById('chatFeed'),
       chatLoader:     document.getElementById('chatLoader'),
       chatEmpty:      document.getElementById('chatEmpty'),
+      chatPaused:     document.getElementById('chatPaused'),
       authModal:      document.getElementById('newsAuthModal'),
+      authClose:      document.getElementById('newsAuthClose'),
       callsignInput:  document.getElementById('newsCallsignInput'),
       passwordInput:  document.getElementById('newsPasswordInput'),
       authError:      document.getElementById('newsAuthError'),
@@ -132,19 +136,11 @@
       service: 's3'
     });
 
-    var boardShouldExpand = localStorage.getItem(LS_BOARD_COLLAPSED) === '0';
-    if (boardShouldExpand) {
-      if (els.boardSection) els.boardSection.classList.remove('news-view__board--collapsed');
-      if (els.boardArrow) els.boardArrow.textContent = '\u25BE';
-      loadBoard();
-    } else {
-      if (els.boardSection) els.boardSection.classList.add('news-view__board--collapsed');
-      if (els.boardArrow) els.boardArrow.textContent = '\u25B8';
-    }
-
-    if (els.chatSection) els.chatSection.classList.add('news-view__chat--collapsed');
-    if (els.chatArrow) els.chatArrow.textContent = '\u25B8';
-    if (els.chatFilters) els.chatFilters.hidden = true;
+    // Вход на страницу всегда открывает «Доску»: прежний выбор вкладки не запоминается,
+    // чат не трогает сервер, пока его вкладку не откроют
+    showTab('board');
+    loadBoard();
+    setChatPaused(false);
     if (els.replyPreview) els.replyPreview.hidden = true;
     if (els.preview) els.preview.hidden = true;
 
@@ -155,6 +151,7 @@
   function cleanupNews() {
     stopPolling();
     stopInactivityTimer();
+    setChatPaused(false);
     if (els.chatFeed) els.chatFeed.innerHTML = '';
     allFileNames = [];
     loadedMessages = [];
@@ -208,63 +205,78 @@
     return boardLoadInFlight;
   }
 
-  function collapseBoard() {
-    if (!els.boardSection || els.boardSection.classList.contains('news-view__board--collapsed')) return;
-    els.boardSection.classList.add('news-view__board--collapsed');
-    if (els.boardArrow) els.boardArrow.textContent = '\u25B8';
-    try { localStorage.setItem(LS_BOARD_COLLAPSED, '1'); } catch (e) { /* */ }
+  // ═══════════════════════════════════════════
+  // TABS
+  // ═══════════════════════════════════════════
+  // Три вкладки: «Доска», «Чат» и третья — пустая заготовка. На экране всегда одна панель.
+  function tabParts() {
+    return [
+      { name: 'board', tab: els.boardTab, panel: els.body },
+      { name: 'chat',  tab: els.chatTab,  panel: els.chatSection },
+      { name: 'more',  tab: els.moreTab,  panel: els.morePanel }
+    ];
   }
 
-  function collapseChat() {
-    if (!els.chatSection || els.chatSection.classList.contains('news-view__chat--collapsed')) return;
-    els.chatSection.classList.add('news-view__chat--collapsed');
-    if (els.chatArrow) els.chatArrow.textContent = '\u25B8';
-    if (els.chatFilters) els.chatFilters.hidden = true;
-    clearPendingOnCollapse();
+  // Показать вкладку: подсветка, роли для чтения с экрана, панель. Данные не грузит — это делает selectTab.
+  function showTab(name) {
+    tabParts().forEach(function (part) {
+      var on = part.name === name;
+      if (part.tab) {
+        part.tab.classList.toggle('news-view__tab--active', on);
+        part.tab.setAttribute('aria-selected', on ? 'true' : 'false');
+        part.tab.setAttribute('tabindex', on ? '0' : '-1');
+      }
+      if (part.panel) part.panel.hidden = !on;
+    });
+    activeTab = name;
+    updateFiltersVisibility();
+  }
+
+  // Человек выбрал вкладку. Повторное нажатие открытой вкладки ничего не делает.
+  function selectTab(name) {
+    if (name === activeTab) return;
+    if (!tabParts().some(function (part) { return part.name === name; })) return;
+    if (activeTab === 'chat') leaveChat();
+    showTab(name);
+    if (name === 'board') loadBoard();
+    if (name === 'chat') enterChat();
+  }
+
+  // Вкладка «Чат» открыта: первый раз — загрузка ленты, повторно — полный листинг; опрос идёт
+  function enterChat() {
+    if (!chatLoaded) {
+      chatLoaded = true;
+      fetchAndRenderFeed();
+    } else {
+      checkForNewMessagesFull();
+    }
+    startPolling();
+    resetInactivityTimer();
+  }
+
+  // Ушли с вкладки «Чат»: опрос встаёт, сервер больше не запрашивается
+  function leaveChat() {
+    clearPendingOnLeave();
     stopPolling();
     stopInactivityTimer();
+    setChatPaused(false);
   }
 
-  // Свёрнутый чат прячет превью ответа и файла — значит, сбрасываются и сами выбранный ответ, адресат и
+  // Закрытая вкладка «Чат» прячет превью ответа и файла — значит, сбрасываются и сами выбранный ответ, адресат и
   // приложенный файл: иначе следующее сообщение ушло бы ответом, личным или с файлом, которых уже не видно
-  function clearPendingOnCollapse() {
+  function clearPendingOnLeave() {
     clearPending();
     updateSendBtnState();
   }
 
-  function toggleBoard() {
-    if (!els.boardSection) return;
-    var isCollapsed = els.boardSection.classList.toggle('news-view__board--collapsed');
-    if (els.boardArrow) els.boardArrow.textContent = isCollapsed ? '\u25B8' : '\u25BE';
-    try { localStorage.setItem(LS_BOARD_COLLAPSED, isCollapsed ? '1' : '0'); } catch (e) { /* */ }
-
-    if (!isCollapsed) {
-      collapseChat();
-      loadBoard();
-    }
+  // Чат открыт и страница новостей на экране
+  function isChatOpen() {
+    return isInitialized && activeTab === 'chat';
   }
 
-  function toggleChat() {
-    if (!els.chatSection) return;
-    var isCollapsed = els.chatSection.classList.toggle('news-view__chat--collapsed');
-    if (els.chatArrow) els.chatArrow.textContent = isCollapsed ? '\u25B8' : '\u25BE';
-    if (els.chatFilters) els.chatFilters.hidden = isCollapsed || !userHash;
-    if (isCollapsed) clearPendingOnCollapse();
-
-    if (!isCollapsed) {
-      collapseBoard();
-      if (!chatLoaded) {
-        chatLoaded = true;
-        fetchAndRenderFeed();
-      } else {
-        checkForNewMessagesFull();
-      }
-      startPolling();
-      resetInactivityTimer();
-    } else {
-      stopPolling();
-      stopInactivityTimer();
-    }
+  // Фильтры чата видны только после входа и только на вкладке «Чат»
+  function updateFiltersVisibility() {
+    if (els.chatFilters) els.chatFilters.hidden = !(userHash && activeTab === 'chat');
   }
 
   // ═══════════════════════════════════════════
@@ -303,8 +315,9 @@
     if (els.mediaBtn) els.mediaBtn.disabled = false;
     if (els.attachBtn) els.attachBtn.disabled = false;
     if (els.textInput) els.textInput.placeholder = 'Сообщение...';
-    if (els.chatFilters) els.chatFilters.hidden = false;
-    if (els.settings) { els.settings.textContent = '\u2699'; els.settings.setAttribute('aria-label', 'Настройки'); }
+    updateFiltersVisibility();
+    // Кнопка входа и после входа — человечек: шестерёнка на сайте одна, у входа на страницу новостей
+    if (els.settings) { els.settings.textContent = '\uD83D\uDC64'; els.settings.setAttribute('aria-label', 'Настройки'); }
     updateSendBtnState();
   }
 
@@ -313,7 +326,7 @@
     if (els.sendBtn) els.sendBtn.disabled = true;
     if (els.mediaBtn) els.mediaBtn.disabled = true;
     if (els.attachBtn) els.attachBtn.disabled = true;
-    if (els.chatFilters) els.chatFilters.hidden = true;
+    updateFiltersVisibility();
     if (els.settings) { els.settings.textContent = '\uD83D\uDC64'; els.settings.setAttribute('aria-label', 'Регистрация'); }
   }
 
@@ -326,6 +339,12 @@
     }
     if (els.passwordInput) els.passwordInput.value = '';
     if (els.authError) els.authError.hidden = true;
+  }
+
+  // Закрыть окно входа без входа: кнопка «✕», нажатие мимо окна, Escape — и у того, кто ещё не входил.
+  // Вход не выполняется: поле ввода чата остаётся, каким было.
+  function hideAuthModal() {
+    if (els.authModal) els.authModal.hidden = true;
   }
 
   async function computeHash(str) {
@@ -505,6 +524,8 @@
 
     try {
       allFileNames = await fetchFileList(true);
+      // Пока шёл листинг, с вкладки «Чат» ушли: сообщения не читаются, лента загрузится при возврате
+      if (!isChatOpen()) { chatLoaded = false; return; }
       const toLoad = allFileNames.slice(-MESSAGES_PER_PAGE);
       const messages = await Promise.all(toLoad.map(fetchMessage));
       loadedMessages = messages.filter(Boolean);
@@ -947,6 +968,10 @@
     const attach = pendingAttach;
 
     if (els.sendBtn) els.sendBtn.disabled = true;
+    // Отправка — первое действие после паузы: сначала заканчивается полный листинг, потом уходит сообщение.
+    // Иначе листинг и запись идут вперемешку, и своё сообщение может встать в ленту дважды.
+    if (chatPaused) resumeChat();
+    if (resumeListing) await resumeListing;
     const ts = Date.now();
 
     try {
@@ -1181,25 +1206,54 @@
 
   function resetInactivityTimer() {
     if (inactivityTimer) clearTimeout(inactivityTimer);
-    inactivityTimer = setTimeout(collapseByInactivity, INACTIVITY_TIMEOUT);
+    inactivityTimer = setTimeout(pauseChat, INACTIVITY_TIMEOUT);
   }
 
   function stopInactivityTimer() {
     if (inactivityTimer) { clearTimeout(inactivityTimer); inactivityTimer = null; }
   }
 
-  function collapseByInactivity() {
-    if (!els.chatSection) return;
-    var isCollapsed = els.chatSection.classList.contains('news-view__chat--collapsed');
-    if (isCollapsed) return;
-    toggleChat();
+  function setChatPaused(paused) {
+    chatPaused = paused;
+    if (els.chatPaused) els.chatPaused.hidden = !paused;
   }
 
+  // 5 минут без действий в чате: опрос встаёт, чат остаётся на экране, человеку сказано словами.
+  // Выбранный ответ, адресат и файл остаются: их превью видны.
+  function pauseChat() {
+    inactivityTimer = null;
+    if (!isChatOpen()) return;
+    stopPolling();
+    // На паузе страница ждёт человека: вернулся из другого окна или приложения — пауза снимается
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    setChatPaused(true);
+  }
+
+  // Паузу снимают: первое действие в чате, кнопка «Обновить», возврат на страницу из другого окна.
+  // Полный листинг, строка о паузе пропадает, опрос идёт снова.
+  function resumeChat() {
+    setChatPaused(false);
+    var listing = checkForNewMessagesFull().finally(function () {
+      if (resumeListing === listing) resumeListing = null;
+    });
+    resumeListing = listing;
+    startPolling();
+    resetInactivityTimer();
+  }
+
+  // Действие человека в чате: нажатие, касание, клавиша, прокрутка ленты, ввод текста
+  function noteChatActivity() {
+    if (!isChatOpen()) return;
+    if (chatPaused) resumeChat();
+    else resetInactivityTimer();
+  }
+
+  // Страница снова на экране (вернулись из другого окна или приложения) при открытой вкладке «Чат»
   function onVisibilityChange() {
-    if (document.visibilityState === 'visible' && isInitialized) {
-      checkForNewMessagesFull();
-      resetInactivityTimer();
-    }
+    if (document.visibilityState !== 'visible' || !isChatOpen()) return;
+    if (chatPaused) { resumeChat(); return; }
+    checkForNewMessagesFull();
+    resetInactivityTimer();
   }
 
   async function checkForNewMessages() {
@@ -1325,13 +1379,35 @@
       lastListedKey = '';
       allMessagesLoaded = false;
       allDmsLoaded = false;
-      if (chatLoaded) fetchAndRenderFeed();
+      if (!chatLoaded) return;
+      // Вне вкладки «Чат» сервер не запрашивается: лента построится заново, когда вкладку откроют
+      if (!isChatOpen()) { chatLoaded = false; return; }
+      // «Обновить» на вкладке «Чат» — действие в чате: пауза снимается, опрос идёт, лента строится заново
+      if (chatPaused) { setChatPaused(false); startPolling(); }
+      resetInactivityTimer();
+      fetchAndRenderFeed();
     });
 
     if (els.settings) els.settings.addEventListener('click', () => showAuthModal());
 
-    if (els.boardToggle) els.boardToggle.addEventListener('click', () => toggleBoard());
-    if (els.chatToggle) els.chatToggle.addEventListener('click', () => toggleChat());
+    // Вкладки: нажатие и клавиши ← → Home End (как у вкладок по правилам доступности)
+    var tabButtons = [els.boardTab, els.chatTab, els.moreTab].filter(Boolean);
+    tabButtons.forEach(function (tab) {
+      tab.addEventListener('click', function () { selectTab(tab.dataset.tab); });
+    });
+    if (els.tabs) els.tabs.addEventListener('keydown', function (e) {
+      var at = tabButtons.indexOf(e.target);
+      if (at < 0) return;
+      var to = e.key === 'ArrowRight' ? (at + 1) % tabButtons.length
+        : e.key === 'ArrowLeft' ? (at + tabButtons.length - 1) % tabButtons.length
+        : e.key === 'Home' ? 0
+        : e.key === 'End' ? tabButtons.length - 1
+        : -1;
+      if (to < 0) return;
+      e.preventDefault();
+      selectTab(tabButtons[to].dataset.tab);
+      tabButtons[to].focus();
+    });
 
     function validateAndLogin() {
       var name = els.callsignInput ? els.callsignInput.value : '';
@@ -1464,6 +1540,7 @@
     var scrollTopBtn = document.getElementById('chatScrollTop');
     if (scrollTopBtn) scrollTopBtn.addEventListener('click', function () {
       if (els.chatContent) els.chatContent.scrollTop = 0;
+      noteChatActivity();
     });
 
     if (els.chatFilters) els.chatFilters.addEventListener('click', function (e) {
@@ -1483,10 +1560,12 @@
       }
     });
 
-    // Close auth modal overlay click
+    // Окно входа закрывают кнопка «✕», нажатие мимо окна и Escape — всегда, и у того, кто не входил
     const authOverlay = els.authModal ? els.authModal.querySelector('.news-view__auth-overlay') : null;
-    if (authOverlay) authOverlay.addEventListener('click', () => {
-      if (callsign && userHash) els.authModal.hidden = true;
+    if (authOverlay) authOverlay.addEventListener('click', () => hideAuthModal());
+    if (els.authClose) els.authClose.addEventListener('click', () => hideAuthModal());
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && isInitialized && els.authModal && !els.authModal.hidden) hideAuthModal();
     });
 
     // Close edit modal overlay click
@@ -1496,21 +1575,14 @@
       editingFilename = null;
     });
 
-    var activityEvents = ['scroll', 'click', 'touchstart', 'keydown'];
-    var activityContainer = els.chatContent || document.getElementById('newsView');
-    function onChatActivity() {
-      if (els.chatSection && !els.chatSection.classList.contains('news-view__chat--collapsed')) {
-        resetInactivityTimer();
-      }
-    }
-    if (activityContainer) {
-      activityEvents.forEach(function (evtName) {
-        activityContainer.addEventListener(evtName, onChatActivity, { passive: true });
+    // Действия в чате — в любой части его панели: лента, поле ввода, превью ответа и файла.
+    // Событие прокрутки не всплывает, его слушает сама лента.
+    if (els.chatSection) {
+      ['click', 'touchstart', 'keydown', 'input'].forEach(function (evtName) {
+        els.chatSection.addEventListener(evtName, noteChatActivity, { passive: true });
       });
     }
-    if (els.textInput) {
-      els.textInput.addEventListener('input', onChatActivity, { passive: true });
-    }
+    if (els.chatContent) els.chatContent.addEventListener('scroll', noteChatActivity, { passive: true });
   }
 
   function autoResizeTextarea() {

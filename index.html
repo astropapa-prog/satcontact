@@ -36,7 +36,7 @@
     </div>
     <header class="header" id="header">
       <div class="header__top">
-        <button type="button" class="btn btn--news" id="newsBtn">НОВОСТИ</button>
+        <button type="button" class="btn btn--news" id="newsBtn" aria-label="Новости" title="Новости"><svg class="btn--news__icon" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><path fill="currentColor" fill-rule="evenodd" d="M10.1 4.64L10.4 1.93L13.6 1.93L13.9 4.64A7.6 7.6 0 0 1 15.86 5.45L18 3.75L20.25 6L18.55 8.14A7.6 7.6 0 0 1 19.36 10.1L22.07 10.4L22.07 13.6L19.36 13.9A7.6 7.6 0 0 1 18.55 15.86L20.25 18L18 20.25L15.86 18.55A7.6 7.6 0 0 1 13.9 19.36L13.6 22.07L10.4 22.07L10.1 19.36A7.6 7.6 0 0 1 8.14 18.55L6 20.25L3.75 18L5.45 15.86A7.6 7.6 0 0 1 4.64 13.9L1.93 13.6L1.93 10.4L4.64 10.1A7.6 7.6 0 0 1 5.45 8.14L3.75 6L6 3.75L8.14 5.45A7.6 7.6 0 0 1 10.1 4.64ZM12 8.7A3.3 3.3 0 1 0 12 15.3A3.3 3.3 0 1 0 12 8.7Z"/></svg></button>
         <select class="group-select" id="groupSelect" aria-label="Группа">
           <option value="">Загрузка...</option>
         </select>
@@ -248,20 +248,19 @@
         <button type="button" class="news-view__refresh-btn" id="newsRefresh" aria-label="Обновить">&#x1F504;</button>
         <button type="button" class="news-view__filter-nav" id="chatScrollTop" title="К началу">&#x25B2;</button>
       </header>
-      <div class="news-view__body" id="newsBody">
+      <div class="news-view__tabs" id="newsTabs" role="tablist" aria-label="Разделы новостей">
+        <button type="button" class="news-view__tab news-view__tab--active" id="newsBoardToggle" role="tab" data-tab="board" aria-selected="true" aria-controls="newsBody">Доска</button>
+        <button type="button" class="news-view__tab" id="newsChatToggle" role="tab" data-tab="chat" aria-selected="false" aria-controls="newsChat" tabindex="-1">Чат</button>
+        <button type="button" class="news-view__tab news-view__tab--more" id="newsMoreToggle" role="tab" data-tab="more" aria-selected="false" aria-controls="newsMore" tabindex="-1">&#x2026;</button>
+      </div>
+      <div class="news-view__body" id="newsBody" role="tabpanel" aria-labelledby="newsBoardToggle">
         <section class="news-view__board" id="newsBoard">
-          <button type="button" class="news-view__board-toggle" id="newsBoardToggle">
-            &#x1F4CC; ДОСКА ОБЪЯВЛЕНИЙ <span id="newsBoardArrow">&#x25BE;</span>
-          </button>
           <div class="news-view__board-content" id="boardContent">
             <p class="news-view__loading">Загрузка...</p>
           </div>
         </section>
       </div>
-      <section class="news-view__chat news-view__chat--collapsed" id="newsChat">
-        <button type="button" class="news-view__chat-toggle" id="newsChatToggle">
-          &#x1F4AC; ЧАТ <span id="newsChatArrow">&#x25B8;</span>
-        </button>
+      <section class="news-view__chat" id="newsChat" role="tabpanel" aria-labelledby="newsChatToggle" hidden>
         <div class="news-view__chat-content" id="chatContent">
           <div class="news-view__filters" id="chatFilters" hidden>
             <button type="button" class="news-view__filter-btn news-view__filter-btn--active" data-filter="all">Все</button>
@@ -274,6 +273,7 @@
             Пока нет сообщений. Будьте первым!
           </div>
         </div>
+        <div class="news-view__chat-paused" id="chatPaused" role="status" hidden>Чат на паузе. Коснитесь чата — он обновится.</div>
         <div class="news-view__reply-preview" id="newsReplyPreview" hidden>
           <div class="news-view__reply-preview-content">
             <span class="news-view__reply-preview-author" id="newsReplyAuthor"></span>
@@ -299,9 +299,11 @@
           <button type="button" class="news-view__preview-remove" id="newsPreviewRemove">&#x2715;</button>
         </div>
       </section>
+      <div class="news-view__more" id="newsMore" role="tabpanel" aria-labelledby="newsMoreToggle" hidden></div>
       <div class="news-view__auth-modal" id="newsAuthModal" hidden>
         <div class="news-view__auth-overlay"></div>
         <div class="news-view__auth-box">
+          <button type="button" class="news-view__auth-close" id="newsAuthClose" aria-label="Закрыть" title="Закрыть">&#x2715;</button>
           <h3>Вход в чат</h3>
           <input type="text" id="newsCallsignInput" class="news-view__auth-input"
                  placeholder="UA9XXX" autocomplete="one-time-code" spellcheck="false" maxlength="12">
