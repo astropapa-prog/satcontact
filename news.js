@@ -157,6 +157,9 @@
     allFileNames = [];
     loadedMessages = [];
     renderedSet.clear();
+    // «Назад» при открытом фильтре «Личные»: фильтр ниже сбрасывается на «Все», поэтому набранный в «Личных» текст
+    // убирается — иначе после нового входа на страницу он ушёл бы публичным сообщением
+    if (activeFilter === 'dm') clearDraft();
     dropPersonalDraft();
     pendingMedia = null;
     pendingAttach = null;
@@ -277,7 +280,12 @@
   // «Чат» или кнопка «Назад»: набранный для него текст убирается вместе с адресатом. Иначе после возврата тот же
   // текст ушёл бы публичным сообщением. Публичный ответ и текст без адресата остаются в поле, как были.
   function dropPersonalDraft() {
-    if (!(pendingReply && pendingReply.isDm) || !els.textInput) return;
+    if (pendingReply && pendingReply.isDm) clearDraft();
+  }
+
+  // Убрать набранный текст из поля ввода
+  function clearDraft() {
+    if (!els.textInput) return;
     els.textInput.value = '';
     els.textInput.style.height = '';
   }
@@ -1531,8 +1539,10 @@
       e.target.value = '';
     });
 
+    // Крестик превью файла убирает только файл: выбранный ответ и адресат остаются. Иначе личный адресат
+    // пропадал бы вместе с файлом, а набранный для него текст уходил бы публичным сообщением.
     if (els.previewRemove) els.previewRemove.addEventListener('click', () => {
-      clearPending();
+      clearPendingFile();
       updateSendBtnState();
     });
 
@@ -1636,13 +1646,19 @@
     if (els.preview) els.preview.hidden = false;
   }
 
-  function clearPending() {
+  // Приложенный файл и его превью
+  function clearPendingFile() {
     pendingMedia = null;
     pendingAttach = null;
-    pendingReply = null;
     if (els.preview) els.preview.hidden = true;
     if (els.previewName) els.previewName.textContent = '';
     if (els.previewSize) els.previewSize.textContent = '';
+  }
+
+  // Файл, выбранный ответ и адресат вместе с их превью
+  function clearPending() {
+    clearPendingFile();
+    pendingReply = null;
     if (els.replyPreview) els.replyPreview.hidden = true;
   }
 
