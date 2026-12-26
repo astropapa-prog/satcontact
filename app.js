@@ -620,6 +620,8 @@
   /** Запомнить высоты карточек, которые сейчас разложены в списке. */
   function rememberCardHeights() {
     if (!canDeferCards || !cardList) return;
+    if (!cardList.firstElementChild) return; // пустой список не раскладывать: после перезагрузки страницы браузер
+                                             // возвращает прокрутку, а короткая страница её сбросила бы
     const width = cardList.getBoundingClientRect().width;
     if (!width) return; // список закрыт картой, AR или новостями
     checkCardsWidth();
