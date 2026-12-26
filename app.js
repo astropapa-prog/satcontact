@@ -587,7 +587,6 @@
     cardList.textContent = '';
     cardList.appendChild(list);
     refreshDynamicLabels();
-    unfoldCards();
 
     if (emptyState) {
       emptyState.hidden = entries.length > 0;
@@ -597,6 +596,10 @@
       const total = totalInGroup !== undefined ? totalInGroup : allEntries.length;
       statusText.textContent = `Показано: ${entries.length} из ${total}`;
     }
+
+    // Последним: здесь страница раскладывается. Раньше, чем показано «Нет совпадений», она на миг короче окна,
+    // и браузер сбросил бы прокрутку.
+    unfoldCards();
   }
 
   /* ====== Отложенные карточки ======
@@ -695,12 +698,13 @@
    */
   function leaveList(card) {
     if (!main.classList.contains('hidden')) {
-      const y = window.scrollY;
-      listPlace = null;
-      if (y > 0 && cardList) {
-        const anchor = card || cardList.children[cardIndexBelow(header.getBoundingClientRect().bottom)];
-        listPlace = { y, card: anchor, top: anchor ? anchor.getBoundingClientRect().top : 0 };
-      }
+      const anchor = card || (cardList && cardList.children[cardIndexBelow(header.getBoundingClientRect().bottom)]);
+      listPlace = {
+        y: window.scrollY,
+        card: anchor,
+        top: anchor ? anchor.getBoundingClientRect().top : 0,
+        width: window.innerWidth
+      };
       rememberCardHeights();
     }
     unfoldQueue = [];
@@ -709,8 +713,9 @@
   }
 
   /**
-   * Возврат к списку — на то же место. Если за это время карточки выше стали другой высоты (телефон
-   * повернули, подпись стала длиннее), на прежнее место экрана встаёт та же карточка.
+   * Возврат к списку — на то же место. Если за это время карточки выше стали другой высоты (подпись стала
+   * длиннее, телефон повернули), на прежнее место экрана встаёт та же карточка. Повернули — окно другой
+   * высоты, и прежнее место может быть за его краем: тогда карточка встаёт целиком в окно под шапкой.
    */
   function returnToList() {
     if (cardList) deferCards(Array.from(cardList.children));
@@ -718,12 +723,17 @@
     main.classList.remove('hidden');
     if (!cardList) return;
     checkCardsWidth();
-    if (listPlace) {
-      window.scrollTo(0, listPlace.y);
-      const card = listPlace.card;
-      const shift = card && card.parentNode === cardList ? card.getBoundingClientRect().top - listPlace.top : 0;
-      if (Math.abs(shift) > 1) window.scrollBy(0, shift);
-      listPlace = null;
+    const place = listPlace;
+    listPlace = null;
+    if (place) {
+      const turned = window.innerWidth !== place.width;
+      if (place.y > 0) window.scrollTo(0, place.y);
+      if (place.card && place.card.parentNode === cardList && (place.y > 0 || turned)) {
+        const now = place.card.getBoundingClientRect();
+        let top = place.top;
+        if (turned) top = Math.max(header.getBoundingClientRect().bottom, Math.min(top, window.innerHeight - now.height));
+        if (Math.abs(now.top - top) > 1) window.scrollBy(0, now.top - top);
+      }
     }
     unfoldCards();
   }
@@ -1202,8 +1212,8 @@
     searchInput.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         searchInput.value = '';
+        searchInput.blur(); // до фильтра: пока поле в фокусе, браузер по-своему правит прокрутку при раскладке
         applyFilter();
-        searchInput.blur();
       }
     });
   }
