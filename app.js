@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  const CACHE_VERSION = 'satcontact-v34';
+  const CACHE_VERSION = 'satcontact-v35';
 
   // Новая версия сайта (controllerchange) перезагружает страницу: сразу, если вкладка на экране, иначе при
   // возврате на неё. Пока открыт экран AR, перезагрузка ждёт выхода из него (closeArView): она сбросила бы
@@ -56,6 +56,14 @@
   let filteredEntries = [];
   let lastRenderedGroup = null;
   let ribbonHideTimer = null;
+
+  // Карточки списка (см. renderCards и «Отложенные карточки»)
+  const cardNodes = new Map();    // запись → её карточка: строится один раз, фильтр только переставляет готовые
+  const cardHeights = new Map();  // карточка → высота её содержимого при ширине списка cardsWidth
+  let cardsWidth = 0;
+  let unfoldQueue = [];           // отложенные карточки, которые ещё предстоит разложить
+  let unfoldTimer = null;
+  let listPlace = null;           // место в списке, с которого ушли на карту, в AR или в новости
 
   // Состояние фильтров по кнопкам (независимо от строки поиска)
   const selectedFilters = {
@@ -260,17 +268,31 @@
     document.querySelectorAll('[data-lon-norad]').forEach((el) => {
       const id = el.dataset.lonNorad;
       if (!(id in lonText)) lonText[id] = tle.formatLongitude(tle.getLongitude(id, now));
-      if (el.textContent !== lonText[id]) el.textContent = lonText[id];
+      setLabelText(el, lonText[id]);
     });
 
     const age = {};
     document.querySelectorAll('[data-age-norad]').forEach((el) => {
       const id = el.dataset.ageNorad;
       if (!(id in age)) age[id] = tle.getTleAgeDays(id, nowMs);
-      const text = ' · ' + tle.formatTleAge(age[id]);
-      if (el.textContent !== text) el.textContent = text;
+      setLabelText(el, ' · ' + tle.formatTleAge(age[id]));
       el.classList.toggle('tle-age--old', age[id] == null || age[id] > TLE_OLD_DAYS);
     });
+  }
+
+  /**
+   * Вписать подпись. Стала она другой длины (все цифры в ней одной ширины) — строка в карточке могла
+   * перенестись: запомненная высота не годится, карточка раскладывается сразу.
+   */
+  function setLabelText(el, text) {
+    const old = el.textContent;
+    if (old === text) return;
+    el.textContent = text;
+    if (old.replace(/\d/g, '0') === text.replace(/\d/g, '0')) return;
+    const card = el.closest('.freq-card');
+    if (!card) return;
+    cardHeights.delete(card);
+    card.classList.remove(CARD_LAZY);
   }
 
   /**
@@ -545,15 +567,27 @@
   }
 
   /**
-   * Отрисовка списка карточек
+   * Отрисовка списка карточек. Карточка записи строится один раз; фильтр и поиск ставят в список готовые.
    * @param {Array} entries - отфильтрованные записи
    * @param {number} [totalInGroup] - всего в выбранной группе (для статус-бара)
    */
   function renderCards(entries, totalInGroup) {
     if (!cardList) return;
-    cardList.innerHTML = entries.map(createCardHtml).join('');
-    bindCardActionButtons();
+    rememberCardHeights();
+    const fresh = entries.filter((entry) => !cardNodes.has(entry));
+    if (fresh.length) {
+      const box = document.createElement('div');
+      box.innerHTML = fresh.map(createCardHtml).join('');
+      Array.from(box.children).forEach((node, i) => cardNodes.set(fresh[i], node));
+    }
+    const nodes = entries.map((entry) => cardNodes.get(entry));
+    deferCards(nodes);
+    const list = document.createDocumentFragment();
+    nodes.forEach((node) => list.appendChild(node));
+    cardList.textContent = '';
+    cardList.appendChild(list);
     refreshDynamicLabels();
+    unfoldCards();
 
     if (emptyState) {
       emptyState.hidden = entries.length > 0;
@@ -565,18 +599,147 @@
     }
   }
 
+  /* ====== Отложенные карточки ======
+     Разложить и нарисовать разом все карточки списка — на слабом телефоне сотни миллисекунд, и их ждали «ВСЕ»,
+     каждая цифра поиска и «Назад». Поэтому карточка, чья высота уже известна, показывается отложенной (класс
+     CARD_LAZY, в стилях — content-visibility: auto): браузер раскладывает её, только когда она у экрана,
+     а до того держит под неё место ровно в её высоту — страница и полоса прокрутки не прыгают.
+     Карточки на экране и рядом — обычные с первого кадра, остальные раскладываются следом, порциями в паузах:
+     через секунду-другую список снова обычный, и прокрутка, поиск по странице и чтение с экрана идут по нему
+     как всегда. Высоты берутся с экрана перед тем, как карточки убрать. Браузер не знает content-visibility
+     или высота не известна (первый показ) — карточка раскладывается сразу, как раньше. */
+  const CARD_LAZY = 'freq-card--lazy';
+  const UNFOLD_DELAY_MS = 300;  // пауза перед раскладкой отложенных: при быстром наборе в поиске она не нужна
+  const UNFOLD_SLICE_MS = 16;   // столько занимает раскладка одной порции
+  const canDeferCards = !!(window.CSS && CSS.supports
+    && CSS.supports('content-visibility', 'auto') && CSS.supports('contain-intrinsic-height', '1px'));
+
+  /** Запомнить высоты карточек, которые сейчас разложены в списке. */
+  function rememberCardHeights() {
+    if (!canDeferCards || !cardList) return;
+    const width = cardList.getBoundingClientRect().width;
+    if (!width) return; // список закрыт картой, AR или новостями
+    checkCardsWidth();
+    cardsWidth = width;
+    const nodes = Array.from(cardList.children).filter((node) => !node.classList.contains(CARD_LAZY));
+    if (!nodes.length) return;
+    const css = getComputedStyle(nodes[0]);
+    const padding = parseFloat(css.paddingTop) + parseFloat(css.paddingBottom);
+    nodes.forEach((node) => cardHeights.set(node, node.getBoundingClientRect().height - padding));
+  }
+
+  /** Список стал другой ширины (повернули телефон): запомненные высоты не годятся, все карточки — обычные. */
+  function checkCardsWidth() {
+    if (!cardHeights.size) return;
+    const width = cardList.getBoundingClientRect().width;
+    if (!width || width === cardsWidth) return;
+    cardHeights.clear();
+    unfoldQueue = [];
+    cardNodes.forEach((node) => node.classList.remove(CARD_LAZY));
+  }
+
+  function deferCards(nodes) {
+    nodes.forEach((node) => {
+      const height = cardHeights.get(node);
+      if (height === undefined) return;
+      node.style.containIntrinsicHeight = height + 'px';
+      node.classList.add(CARD_LAZY);
+    });
+  }
+
+  /** Список показан и прокручен, куда надо: то, что на экране и рядом, раскладывается сразу, остальное — порциями. */
+  function unfoldCards() {
+    clearTimeout(unfoldTimer);
+    unfoldQueue = [];
+    checkCardsWidth();
+    const nodes = Array.from(cardList.children);
+    if (!nodes.some((node) => node.classList.contains(CARD_LAZY))) return;
+    const first = cardIndexBelow(-2 * window.innerHeight);
+    const last = cardIndexBelow(3 * window.innerHeight);
+    nodes.slice(first, last + 1).forEach((node) => node.classList.remove(CARD_LAZY));
+    const rest = nodes.map((node, i) => ({ node, far: Math.abs(i - (first + last) / 2) }));
+    unfoldQueue = rest.filter((item) => item.node.classList.contains(CARD_LAZY)).sort((a, b) => a.far - b.far);
+    unfoldTimer = setTimeout(() => unfoldNext(10), UNFOLD_DELAY_MS);
+  }
+
+  function unfoldNext(count) {
+    if (!unfoldQueue.length) return;
+    const queue = unfoldQueue;
+    const idle = window.requestIdleCallback || ((fn) => setTimeout(fn, 30));
+    idle(() => {
+      if (queue !== unfoldQueue) return; // список с тех пор перестроен или закрыт
+      const start = performance.now();
+      queue.splice(0, count).forEach((item) => item.node.classList.remove(CARD_LAZY));
+      cardList.getBoundingClientRect(); // раскладка порции — здесь, чтобы измерить её и подобрать следующую
+      const ms = Math.max(1, performance.now() - start);
+      unfoldNext(Math.max(4, Math.min(60, Math.round(count * UNFOLD_SLICE_MS / ms))));
+    });
+  }
+
+  /** Номер первой карточки, чей низ ниже y (от верха экрана). */
+  function cardIndexBelow(y) {
+    const cards = cardList.children;
+    let lo = 0;
+    let hi = cards.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (cards[mid].getBoundingClientRect().bottom > y) hi = mid;
+      else lo = mid + 1;
+    }
+    return lo;
+  }
+
+  /**
+   * Уход со списка на карту, в AR или в новости: список прячется, место в нём запоминается.
+   * @param {Element} [card] - карточка, с которой ушли; без неё — первая видная под шапкой
+   */
+  function leaveList(card) {
+    if (!main.classList.contains('hidden')) {
+      const y = window.scrollY;
+      listPlace = null;
+      if (y > 0 && cardList) {
+        const anchor = card || cardList.children[cardIndexBelow(header.getBoundingClientRect().bottom)];
+        listPlace = { y, card: anchor, top: anchor ? anchor.getBoundingClientRect().top : 0 };
+      }
+      rememberCardHeights();
+    }
+    unfoldQueue = [];
+    header.classList.add('hidden');
+    main.classList.add('hidden');
+  }
+
+  /**
+   * Возврат к списку — на то же место. Если за это время карточки выше стали другой высоты (телефон
+   * повернули, подпись стала длиннее), на прежнее место экрана встаёт та же карточка.
+   */
+  function returnToList() {
+    if (cardList) deferCards(Array.from(cardList.children));
+    header.classList.remove('hidden');
+    main.classList.remove('hidden');
+    if (!cardList) return;
+    checkCardsWidth();
+    if (listPlace) {
+      window.scrollTo(0, listPlace.y);
+      const card = listPlace.card;
+      const shift = card && card.parentNode === cardList ? card.getBoundingClientRect().top - listPlace.top : 0;
+      if (Math.abs(shift) > 1) window.scrollBy(0, shift);
+      listPlace = null;
+    }
+    unfoldCards();
+  }
+
   /**
    * Открытие карты (SPA-переход). Скрытие списка, показ map-view.
    * @param {string[]} noradIds - NORAD ID спутников
    * @param {string} satelliteName - название для шапки (и для меток, если noradIdToName не передан)
    * @param {Object} [noradIdToName] - соответствие NORAD ID → название (для режима «ВСЕ»)
+   * @param {Element} [card] - карточка, с которой открыли
    */
-  function openMapView(noradIds, satelliteName, noradIdToName) {
+  function openMapView(noradIds, satelliteName, noradIdToName, card) {
     if (!mapView || !header || !main) return;
     if (noradIds.length === 0) return;
 
-    header.classList.add('hidden');
-    main.classList.add('hidden');
+    leaveList(card);
     if (newsView) newsView.hidden = true;
     mapView.hidden = false;
 
@@ -598,8 +761,7 @@
     if (!mapView || !header || !main) return;
 
     mapView.hidden = true;
-    header.classList.remove('hidden');
-    main.classList.remove('hidden');
+    returnToList();
 
     if (typeof window.cleanupMap === 'function') {
       window.cleanupMap();
@@ -607,12 +769,11 @@
     hideMapFreqRibbon();
   }
 
-  function openArView(noradIds, satelliteName) {
+  function openArView(noradIds, satelliteName, card) {
     if (!arView || !header || !main) return;
     if (noradIds.length === 0) return;
 
-    header.classList.add('hidden');
-    main.classList.add('hidden');
+    leaveList(card);
     if (mapView) mapView.hidden = true;
     if (newsView) newsView.hidden = true;
     arView.hidden = false;
@@ -672,8 +833,7 @@
     if (!arView || !header || !main) return;
     if (landmarkPicker) finishLandmarkPicker(null);   // карта ориентира поверх AR закрывается вместе с ним
     arView.hidden = true;
-    header.classList.remove('hidden');
-    main.classList.remove('hidden');
+    returnToList();
     if (typeof window.cleanupAr === 'function') {
       window.cleanupAr();
     }
@@ -682,8 +842,7 @@
 
   function openNewsView() {
     if (!newsView || !header || !main) return;
-    header.classList.add('hidden');
-    main.classList.add('hidden');
+    leaveList();
     if (mapView) mapView.hidden = true;
     if (arView) arView.hidden = true;
     newsView.hidden = false;
@@ -694,29 +853,28 @@
   function closeNewsView() {
     if (!newsView || !header || !main) return;
     newsView.hidden = true;
-    header.classList.remove('hidden');
-    main.classList.remove('hidden');
+    returnToList();
     if (typeof window.cleanupNews === 'function') window.cleanupNews();
   }
 
   /**
-   * Привязка кнопок «посмотреть на карте» и «навестись»
+   * Кнопки «посмотреть на карте» и «навестись»: один обработчик на весь список
    */
   function bindCardActionButtons() {
     if (!cardList) return;
-    cardList.querySelectorAll('.freq-card__action-btn').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const card = btn.closest('.freq-card');
-        const noradIds = (card?.dataset.norad || '').split(',').filter(Boolean);
-        const satelliteName = card?.dataset.cleanName || '';
-        const action = btn.dataset.action;
-        if (action === 'map') {
-          openMapView(noradIds, satelliteName);
-        } else if (action === 'track') {
-          openArView(noradIds, satelliteName);
-        }
-      });
+    cardList.addEventListener('click', (e) => {
+      const btn = e.target.closest('.freq-card__action-btn');
+      if (!btn) return;
+      e.stopPropagation();
+      const card = btn.closest('.freq-card');
+      const noradIds = (card?.dataset.norad || '').split(',').filter(Boolean);
+      const satelliteName = card?.dataset.cleanName || '';
+      const action = btn.dataset.action;
+      if (action === 'map') {
+        openMapView(noradIds, satelliteName, undefined, card);
+      } else if (action === 'track') {
+        openArView(noradIds, satelliteName, card);
+      }
     });
   }
 
@@ -1112,9 +1270,11 @@
       });
     }
 
+    bindCardActionButtons();
     bindMapButtons();
     bindMapFocusRibbon();
     window.addEventListener('resize', updateRibbonBottomOffset);
+    window.addEventListener('resize', checkCardsWidth);
     loadData();
 
   }
