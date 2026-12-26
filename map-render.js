@@ -6,6 +6,9 @@
  * холст: орбиты, зоны покрытия, значки с подписями, точка пользователя, кольца 300 м и 1 км и линия
  * к спутнику. Всё считается в экранных координатах: точка = «мировые пиксели» уровня минус левый
  * верхний угол окна (map-geo.js) — так рисунок стоит на месте до 19-го уровня.
+ * Контур суши дорог (до 95 тысяч точек), поэтому нижний холст заново рисуется, только когда карта
+ * стоит и на нём есть что менять; пока она едет, переносится готовая картинка чуть больше окна, а
+ * контуром время от времени дорисовывается её край (drawBase).
  */
 
 (function () {
@@ -36,6 +39,10 @@
   const ANCESTOR_MAX_DEPTH = 8;      // на сколько уровней вверх искать плитку-родителя
   const ELL_STRIP_ROWS = 16;         // плитка источника с эллипсоидной сеткой (Яндекс) пересчитывается полосами такой высоты
   const SMALL_WORLD_PX = 4096;       // мир не шире — рисунок строится сразу на весь мир
+  const LAND_CUT_PAD_PX = 8;         // запас у вырезки контура суши: острый угол обводки торчит до 5 px
+  const PIC_PAD_PX = 96;             // картинка для движения больше окна на столько с каждой стороны
+  const BASE_SETTLE_MS = 100;        // карта стоит столько — нижний холст рисуется заново, чётко
+  const BASE_REPAINT_SHARE = 1 / 3;  // щипок открыл больше такой доли окна — проще нарисовать всё окно
   // Режим ориентира (калибровка AR «по карте», карта поверх AR)
   const HOLD_MS = 3000;              // палец на ориентире 3 с — метка (схема владельца)
   const HOLD_MOVE_PX = 10;           // палец ушёл дальше — это сдвиг карты, а не долгое касание
@@ -191,6 +198,18 @@
   let sunPos = null;
   let nightCities = [];
   let cache = null;                  // готовые контуры для текущего вида (buildCache)
+  // Вид, который сейчас на нижнем холсте: { z, tlx, tly; px, py — его угол в целых пикселях холста };
+  // null — рисунок устарел, холст рисуется целиком
+  let baseView = null;
+  // Картинка для движения: рисунок холста с запасом по краям. { z — уровень; px, py — её угол в пикселях
+  // мира; x0, y0, x1, y1 — какая её часть уже нарисована }; null — начать её с нынешнего рисунка холста
+  let pic = null;
+  let picCanvas = null, picCtx = null;
+  let baseMoving = false;            // карта едет под пальцем или по инерции: показывается картинка
+  let baseMovedAt = 0;
+  let baseSettleTimer = null;
+  let viewJumping = false;           // вид ставится сразу, без движения (setView): переносить нечего
+  let sunDue = false;                // минута прошла посреди движения: тень обновится, когда карта встанет
   let userInteracted = false;
   let generation = 0;                // растёт при каждом init/destroy: старые ответы не трогают новую карту
   // Режим ориентира: { mode: 'pick' | 'steer', mark: { lat, lon } | null, label, targetAzimuth, steer: { azimuth } | null,
@@ -338,16 +357,17 @@
       c.y1 = Math.max(c.y1, ws - c.oy + 2);
     }
     cache = c;
-    c.land = buildLandPath(c);
+    c.land = buildLand(c);
     buildTerminator(c);
     buildOrbits(c);
     buildFootprints(c);
   }
 
-  function buildLandPath(c) {
+  /** Суша в координатах контуров: [{ pts: [x0, y0, x1, y1, …], x0, y0, x1, y1 }] — кольца и их рамки */
+  function buildLand(c) {
     if (!landRings) return null;
     const ws = Geo.worldSize(c.z);
-    const p = new Path2D();
+    const land = [];
     for (let r = 0; r < landRings.length; r++) {
       const ring = landRings[r];
       const bx0 = ring.minX * ws - c.ox, bx1 = ring.maxX * ws - c.ox;
@@ -355,31 +375,63 @@
       if (bx1 < c.x0 || bx0 > c.x1 || by1 < c.y0 || by0 > c.y1) continue;
       if (bx1 - bx0 < 0.4 && by1 - by0 < 0.4) continue; // остров меньше пикселя
       const n = ring.n;
+      let pts;
       if (bx0 >= c.x0 && bx1 <= c.x1 && by0 >= c.y0 && by1 <= c.y1) {
         let lx = ring.x[0] * ws - c.ox, ly = ring.y[0] * ws - c.oy;
-        p.moveTo(lx, ly);
+        pts = [lx, ly];
         for (let i = 1; i < n; i++) {
           const x = ring.x[i] * ws - c.ox, y = ring.y[i] * ws - c.oy;
           if (i < n - 1 && Math.abs(x - lx) < 0.35 && Math.abs(y - ly) < 0.35) continue;
-          p.lineTo(x, y);
+          pts.push(x, y);
           lx = x; ly = y;
         }
-        p.closePath();
       } else {
         // кольцо выходит за запас: обрезать, иначе на глубоких уровнях координаты огромны
-        const pts = new Array(n * 2);
+        const all = new Array(n * 2);
         for (let i = 0; i < n; i++) {
-          pts[i * 2] = ring.x[i] * ws - c.ox;
-          pts[i * 2 + 1] = ring.y[i] * ws - c.oy;
+          all[i * 2] = ring.x[i] * ws - c.ox;
+          all[i * 2 + 1] = ring.y[i] * ws - c.oy;
         }
-        const cl = Geo.clipPolygon(pts, c.x0, c.y0, c.x1, c.y1);
-        if (cl.length < 6) continue;
-        p.moveTo(cl[0], cl[1]);
-        for (let i = 2; i < cl.length; i += 2) p.lineTo(cl[i], cl[i + 1]);
-        p.closePath();
+        pts = Geo.clipPolygon(all, c.x0, c.y0, c.x1, c.y1);
+        if (pts.length < 6) continue;
       }
+      land.push({ pts, x0: bx0, y0: by0, x1: bx1, y1: by1 });
     }
-    return p;
+    return land;
+  }
+
+  /**
+   * Контур суши для одного прямоугольника (в координатах контуров): кольца мимо него пропускаются, а у
+   * остальных подряд идущие точки по одну и ту же сторону от него сводятся к первой и последней. Всё, что
+   * видно в прямоугольнике, строится по тем же точкам, что и полный контур, — рисунок в нём тот же.
+   */
+  function cutLand(land, x0, y0, x1, y1) {
+    const path = new Path2D();
+    for (let r = 0; r < land.length; r++) {
+      const ring = land[r];
+      if (ring.x1 < x0 || ring.x0 > x1 || ring.y1 < y0 || ring.y0 > y1) continue;
+      const pts = ring.pts;
+      let side = 0, skipped = -1;    // side — с каких сторон снаружи все точки хвоста; skipped — его последняя точка
+      for (let i = 0; i < pts.length; i += 2) {
+        const x = pts[i], y = pts[i + 1];
+        const out = (x < x0 ? 1 : 0) | (x > x1 ? 2 : 0) | (y < y0 ? 4 : 0) | (y > y1 ? 8 : 0);
+        if (i === 0) {
+          path.moveTo(x, y);
+          side = out;
+        } else if (side & out) {
+          side &= out;
+          skipped = i;
+        } else {
+          if (skipped > 0) path.lineTo(pts[skipped], pts[skipped + 1]);
+          path.lineTo(x, y);
+          skipped = -1;
+          side = out;
+        }
+      }
+      if (skipped > 0) path.lineTo(pts[skipped], pts[skipped + 1]);
+      path.closePath();
+    }
+    return path;
   }
 
   /** Проекция d3 в координатах контуров: то же, что плитки (Web Mercator), с обрезкой по запасу */
@@ -761,6 +813,7 @@
     }
     updateNotice();
     cache = null;
+    baseView = null;
     render();
   }
 
@@ -799,20 +852,37 @@
     return s;
   }
 
-  function drawBase(v) {
-    const ctx = baseCtx;
+  /**
+   * Нарисовать рисованную карту на холсте ctx, левый верхний угол которого стоит в точке (v.tlx, v.tly) мира:
+   * окно целиком или только прямоугольник r = [x0, y0, x1, y1] в целых пикселях холста. Прямоугольник
+   * рисуется теми же командами, поэтому стыка с соседним рисунком не видно.
+   */
+  function paintBase(ctx, v, r) {
+    ctx.save();
+    if (r) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.beginPath();
+      ctx.rect(r[0], r[1], r[2] - r[0], r[3] - r[1]);
+      ctx.clip();
+    }
+    // Холст целиком — по его пикселям: при дробной плотности он на долю пикселя шире окна
+    const wx0 = r ? r[0] / dpr : 0, wy0 = r ? r[1] / dpr : 0;
+    const wx1 = (r ? r[2] : ctx.canvas.width) / dpr, wy1 = (r ? r[3] : ctx.canvas.height) / dpr;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = COLORS.dayOcean;
-    ctx.fillRect(0, 0, width, height);
+    ctx.fillRect(wx0, wy0, wx1 - wx0, wy1 - wy0);
 
     ctx.save();
     const s = applyCacheTransform(ctx, v);
+    const land = cache.land ? cutLand(cache.land,
+      (wx0 - LAND_CUT_PAD_PX + v.tlx) / s - cache.ox, (wy0 - LAND_CUT_PAD_PX + v.tly) / s - cache.oy,
+      (wx1 + LAND_CUT_PAD_PX + v.tlx) / s - cache.ox, (wy1 + LAND_CUT_PAD_PX + v.tly) / s - cache.oy) : null;
     if (cache.land) {
       ctx.fillStyle = COLORS.dayLand;
-      ctx.fill(cache.land, 'evenodd');
+      ctx.fill(land, 'evenodd');
       ctx.strokeStyle = COLORS.dayBorder;
       ctx.lineWidth = 1 / s;
-      ctx.stroke(cache.land);
+      ctx.stroke(land);
     }
     if (cache.shadow) {
       ctx.fillStyle = COLORS.nightOverlay;
@@ -820,7 +890,7 @@
       if (cache.land) {
         ctx.strokeStyle = COLORS.nightBorder;
         ctx.lineWidth = 1 / s;
-        ctx.stroke(cache.land);
+        ctx.stroke(land);
       }
     }
     if (cache.terminator) {
@@ -835,7 +905,7 @@
       for (let i = 0; i < nightCities.length; i++) {
         const city = nightCities[i];
         const x = screenX(city.lon, v), y = screenY(city.lat, v);
-        if (x < -4 || y < -4 || x > width + 4 || y > height + 4) continue;
+        if (x < wx0 - 4 || y < wy0 - 4 || x > wx1 + 4 || y > wy1 + 4) continue;
         const grad = ctx.createRadialGradient(x, y, 0, x, y, 2.5);
         grad.addColorStop(0, 'rgba(255, 222, 107, 1)');
         grad.addColorStop(0.4, 'rgba(255, 222, 107, 0.6)');
@@ -847,6 +917,175 @@
       }
       ctx.globalAlpha = 1;
     }
+    ctx.restore();
+  }
+
+  function contextLost(ctx) {
+    return typeof ctx.isContextLost === 'function' && ctx.isContextLost();
+  }
+
+  function dropPicCanvas() {
+    pic = null;
+    if (picCanvas) picCanvas.width = picCanvas.height = 0; // память — сразу, не дожидаясь сборки мусора
+    picCanvas = null;
+    picCtx = null;
+  }
+
+  /** Начать картинку для движения: в середине — то, что сейчас на нижнем холсте, запас по краям пуст.
+   *  Холст под неё браузер не дал — false: тогда каждый кадр рисуется целиком */
+  function startPic() {
+    const pad = Math.round(PIC_PAD_PX * dpr);
+    const w = baseCanvas.width, h = baseCanvas.height;
+    if (picCtx && contextLost(picCtx)) dropPicCanvas();
+    if (!picCanvas) {
+      picCanvas = document.createElement('canvas');
+      // непрозрачная: перенося её на весь холст, браузер не копирует то, что на нём было
+      picCtx = picCanvas.getContext('2d', { alpha: false });
+    }
+    if (!picCtx) return false;
+    if (picCanvas.width !== w + 2 * pad || picCanvas.height !== h + 2 * pad) {
+      picCanvas.width = w + 2 * pad;
+      picCanvas.height = h + 2 * pad;
+    }
+    picCtx.setTransform(1, 0, 0, 1, 0, 0);
+    picCtx.drawImage(baseCanvas, pad, pad);
+    pic = { z: baseView.z, px: baseView.px - pad, py: baseView.py - pad, x0: pad, y0: pad, x1: pad + w, y1: pad + h };
+    return true;
+  }
+
+  function paintPic(x0, y0, x1, y1) {
+    paintBase(picCtx, { z: pic.z, tlx: pic.px / dpr, tly: pic.py / dpr }, [x0, y0, x1, y1]);
+  }
+
+  /**
+   * Сдвиг: окно берётся из картинки, на целое число пикселей холста — без размытия, не дальше полупикселя
+   * от места. Окно вышло за нарисованное — картинка дорисовывается с этой стороны до своего края, сразу
+   * на весь запас (но не дальше построенных контуров); вышло за саму картинку — она сперва переносится
+   * так, чтобы окно снова было в середине.
+   */
+  function slidePic(px, py) {
+    const w = baseCanvas.width, h = baseCanvas.height;
+    const pw = picCanvas.width, ph = picCanvas.height;
+    let x = px - pic.px, y = py - pic.py;
+    const outX = x < 0 || x + w > pw, outY = y < 0 || y + h > ph;
+    if (outX || outY) {
+      const dx = outX ? Math.round((pw - w) / 2) - x : 0;
+      const dy = outY ? Math.round((ph - h) / 2) - y : 0;
+      picCtx.setTransform(1, 0, 0, 1, 0, 0);
+      picCtx.drawImage(picCanvas, dx, dy);
+      pic.px -= dx; pic.py -= dy;
+      x += dx; y += dy;
+      pic.x0 = Math.max(pic.x0 + dx, 0); pic.x1 = Math.min(pic.x1 + dx, pw);
+      pic.y0 = Math.max(pic.y0 + dy, 0); pic.y1 = Math.min(pic.y1 + dy, ph);
+      if (pic.x0 >= pic.x1 || pic.y0 >= pic.y1) { // от прежнего ничего не осталось
+        paintPic(x, y, x + w, y + h);
+        pic.x0 = x; pic.y0 = y; pic.x1 = x + w; pic.y1 = y + h;
+      }
+    }
+    // Край построенных контуров в пикселях картинки; у самого края обрезка оставляет линию — на 2 px раньше
+    const k = cacheScale(pic) * dpr;
+    const left = Math.min(x, Math.max(0, Math.ceil((cache.ox + cache.x0) * k - pic.px) + 2));
+    const top = Math.min(y, Math.max(0, Math.ceil((cache.oy + cache.y0) * k - pic.py) + 2));
+    const right = Math.max(x + w, Math.min(pw, Math.floor((cache.ox + cache.x1) * k - pic.px) - 2));
+    const bottom = Math.max(y + h, Math.min(ph, Math.floor((cache.oy + cache.y1) * k - pic.py) - 2));
+    if (x < pic.x0) { paintPic(left, pic.y0, pic.x0, pic.y1); pic.x0 = left; }
+    if (x + w > pic.x1) { paintPic(pic.x1, pic.y0, right, pic.y1); pic.x1 = right; }
+    if (y < pic.y0) { paintPic(pic.x0, top, pic.x1, pic.y0); pic.y0 = top; }
+    if (y + h > pic.y1) { paintPic(pic.x0, pic.y1, pic.x1, bottom); pic.y1 = bottom; }
+    baseCtx.setTransform(1, 0, 0, 1, 0, 0);
+    baseCtx.drawImage(picCanvas, x, y, w, h, 0, 0, w, h);
+  }
+
+  /** Щипок: картинка растягивается к нынешнему виду; что она не закрыла при отдалении — дорисовывается */
+  function stretchPic(v) {
+    const w = baseCanvas.width, h = baseCanvas.height;
+    const s = Math.pow(2, v.z - pic.z);
+    const left = (pic.px + pic.x0) * s - v.tlx * dpr, top = (pic.py + pic.y0) * s - v.tly * dpr;
+    const x0 = Math.round(left), y0 = Math.round(top);
+    const x1 = Math.round(left + (pic.x1 - pic.x0) * s), y1 = Math.round(top + (pic.y1 - pic.y0) * s);
+    const cx0 = Math.max(x0, 0), cy0 = Math.max(y0, 0), cx1 = Math.min(x1, w), cy1 = Math.min(y1, h);
+    const covered = cx1 > cx0 && cy1 > cy0 ? (cx1 - cx0) * (cy1 - cy0) / (w * h) : 0;
+    if (s > 2 || 1 - covered > BASE_REPAINT_SHARE) {
+      paintBase(baseCtx, v, null);
+      pic = null; // дальше растягивается уже этот рисунок
+      return;
+    }
+    baseCtx.setTransform(1, 0, 0, 1, 0, 0);
+    baseCtx.drawImage(picCanvas, pic.x0, pic.y0, pic.x1 - pic.x0, pic.y1 - pic.y0, x0, y0, x1 - x0, y1 - y0);
+    if (cy0 > 0) paintBase(baseCtx, v, [0, 0, w, cy0]);
+    if (cy1 < h) paintBase(baseCtx, v, [0, cy1, w, h]);
+    if (cx0 > 0) paintBase(baseCtx, v, [0, cy0, cx0, cy1]);
+    if (cx1 < w) paintBase(baseCtx, v, [cx1, cy0, w, cy1]);
+  }
+
+  /**
+   * Кадр нижнего холста. Карта стоит: рисунок уже есть — ничего, устарел — чётко заново. Карта едет:
+   * показывается готовая картинка, контуром рисуется только то, чего в ней ещё нет.
+   */
+  function drawBase(v) {
+    if (contextLost(baseCtx)) { // рисовать некуда: рисунок устарел, следующий такт попробует снова
+      baseView = null;
+      return;
+    }
+    const px = Math.round(v.tlx * dpr), py = Math.round(v.tly * dpr);
+    const drawn = baseView && baseView.z === v.z;
+    if (!baseView || !baseMoving) {
+      if (drawn && baseView.tlx === v.tlx && baseView.tly === v.tly) return;
+      pic = null;
+      paintBase(baseCtx, v, null);
+    } else if (!drawn || baseView.px !== px || baseView.py !== py) {
+      if (!pic && !startPic()) paintBase(baseCtx, v, null);
+      else if (pic.z === v.z) slidePic(px, py);
+      else stretchPic(v);
+    }
+    baseView = { z: v.z, tlx: v.tlx, tly: v.tly, px, py };
+  }
+
+  /** Карта сдвинулась: пока она едет, рисунок переносится; встала — рисуется заново (settleBase) */
+  function noteBaseMotion() {
+    baseMoving = true;
+    baseMovedAt = performance.now();
+    if (!baseSettleTimer) baseSettleTimer = setTimeout(settleBase, BASE_SETTLE_MS);
+  }
+
+  /** Движение кончилось: рисунок считается устаревшим, следующий кадр будет чётким */
+  function stopBaseMotion() {
+    if (baseSettleTimer) { clearTimeout(baseSettleTimer); baseSettleTimer = null; }
+    baseMoving = false;
+    baseView = null;
+    if (sunDue) updateSun();
+  }
+
+  function settleBase() {
+    baseSettleTimer = null;
+    if (!map || !baseMoving || zoomAnimating) return; // после плавной смены уровня чётко нарисует её конец
+    const left = baseMovedAt + BASE_SETTLE_MS - performance.now();
+    if (left > 1) {
+      baseSettleTimer = setTimeout(settleBase, left);
+      return;
+    }
+    stopBaseMotion();
+    render();
+  }
+
+  /**
+   * Браузер потерял содержимое холста (сбой видеокарты, страница долго была скрыта). Рисунок теперь не
+   * обновляется сам каждую секунду, поэтому потеря ловится: по событию — и ежесекундный такт рисует заново,
+   * как только холст снова принимает команды; без событий — при возврате на страницу, после любого
+   * сдвига и раз в минуту.
+   */
+  function onBaseLost() {
+    baseView = null;
+  }
+
+  function repaintBase() {
+    if (!map) return;
+    baseView = null;
+    render();
+  }
+
+  function onPageVisible() {
+    if (document.visibilityState === 'visible') repaintBase();
   }
 
   /* ====== Холст поверх плиток ====== */
@@ -1377,12 +1616,12 @@
       wantedView = null;
       const bounds = L.latLngBounds([[observerPos.lat, observerPos.lon], [lm.mark.lat, lm.mark.lon]]);
       // снизу карту закрывает панель ориентира — там поле больше
-      map.fitBounds(bounds, {
+      jumpView(() => map.fitBounds(bounds, {
         paddingTopLeft: L.point(40, 60),
         paddingBottomRight: L.point(70, Math.min(260, Math.round(height * 0.45))),
         maxZoom: 18,
         animate: false
-      });
+      }));
       return;
     }
     if (lm.mark) {
@@ -1443,25 +1682,43 @@
     if (!zoomAnimating) return;
     zoomAnimating = false;
     setCanvasTransform('none', false);
+    if (cache && cache.z !== viewParams().z) cache = null; // контуры — сразу в точном масштабе
+    stopBaseMotion();
     render();
     // Кнопку «ко мне» или «к спутнику» нажали во время смены уровня: теперь её вид можно поставить
     if (wantedView && map) {
       const w = wantedView;
       wantedView = null;
-      if (Date.now() <= w.until) map.setView([w.lat, w.lon], w.zoom, { animate: false });
+      if (Date.now() <= w.until) jumpView(() => map.setView([w.lat, w.lon], w.zoom, { animate: false }));
     }
   }
 
   /* ====== События карты ====== */
 
+  // Вид ставится сразу: Leaflet обрамляет это событиями viewprereset и viewreset, а близкий вид того же
+  // уровня — просто move и moveend (setView, fitBounds), поэтому свои вызовы идут через jumpView
+  function onViewPreReset() { viewJumping = true; }
+  function onViewReset() { viewJumping = false; }
+
+  function jumpView(set) {
+    viewJumping = true;
+    try { set(); } finally { viewJumping = false; }
+  }
+
   function onMove() {
+    if (zoomAnimating || viewJumping) return; // кадр нарисует конец смены вида
+    noteBaseMotion();
     render();
   }
 
   function onMoveEnd() {
     if (!map || zoomAnimating) return;
     const v = viewParams();
-    if (cache && cache.z !== v.z) buildCache(v); // после жеста — контуры в точном масштабе
+    if (cache && cache.z !== v.z) { // после жеста — контуры в точном масштабе
+      buildCache(v);
+      stopBaseMotion();
+    }
+    if (viewJumping && baseMoving) stopBaseMotion();
     render();
   }
 
@@ -1540,8 +1797,11 @@
       cv.style.width = width + 'px';
       cv.style.height = height + 'px';
     });
+    baseView = null; // холст пуст, запас контуров — под прежнее окно
+    cache = null;
     map.invalidateSize({ animate: false, pan: false });
     map.setMinZoom(minZoomForSize(width, height));
+    stopBaseMotion();
     cache = null;
     render();
   }
@@ -1556,11 +1816,21 @@
   /** Медленный цикл (60 с): Солнце — ночная тень, терминатор, огни городов */
   function slowLoop() {
     if (!map) return;
+    if (baseMoving) { // полоса у края с новой тенью не сошлась бы с уже нарисованным: обновится, когда карта встанет
+      sunDue = true;
+      return;
+    }
+    updateSun();
+    baseView = null;
+    render();
+  }
+
+  function updateSun() {
+    sunDue = false;
     sunPos = Geo.sunPosition(new Date());
     const sunPt = [sunPos.lon, sunPos.lat];
     nightCities = MAJOR_CITIES.filter((city) => d3.geoDistance([city.lon, city.lat], sunPt) > Math.PI / 2);
     if (cache) buildTerminator(cache);
-    render();
   }
 
   /** Быстрый цикл (1 с): наблюдатель, спутники, зоны покрытия, линия к спутнику */
@@ -1664,7 +1934,7 @@
    */
   function setView(lat, lon, zoom) {
     wantedView = { lat: Geo.clampLat(lat), lon: lon, zoom: zoom, until: Date.now() + VIEW_HOLD_MS };
-    if (!zoomAnimating) map.setView([wantedView.lat, wantedView.lon], zoom, { animate: false });
+    if (!zoomAnimating) jumpView(() => map.setView([wantedView.lat, wantedView.lon], zoom, { animate: false }));
   }
 
   /** При входе в кадре и спутники набора, и пользователь */
@@ -1694,7 +1964,7 @@
     const zoom = Math.min(map.getBoundsZoom(bounds, false, padTL.add(padBR)), ENTRY_MAX_ZOOM);
     const mid = map.project(bounds.getSouthWest(), zoom).add(map.project(bounds.getNorthEast(), zoom)).divideBy(2);
     const center = map.unproject(mid.add(padBR.subtract(padTL).divideBy(2)), zoom);
-    map.setView(center, zoom <= map.getMinZoom() ? minZoomArg() : zoom, { animate: false });
+    jumpView(() => map.setView(center, zoom <= map.getMinZoom() ? minZoomArg() : zoom, { animate: false }));
   }
 
   function goToObserver() {
@@ -1794,6 +2064,8 @@
     }
 
     map.setView([20, 0], minZoomArg(), { animate: false });
+    map.on('viewprereset', onViewPreReset);
+    map.on('viewreset', onViewReset);
     map.on('move', onMove);
     map.on('moveend', onMoveEnd);
     map.on('zoomend', onZoomEnd);
@@ -1802,6 +2074,9 @@
     map.on('dblclick', onMapDblClick);
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', updateNotice);
+    baseCanvas.addEventListener('contextlost', onBaseLost);
+    baseCanvas.addEventListener('contextrestored', repaintBase);
+    document.addEventListener('visibilitychange', onPageVisible);
     ['pointerdown', 'touchstart', 'wheel'].forEach((type) => {
       container.addEventListener(type, markInteraction, { passive: true });
     });
@@ -1847,6 +2122,7 @@
     await loadLand();
     if (gen !== generation || !map) return;
     cache = null;
+    baseView = null;
     render();
   }
 
@@ -1865,6 +2141,11 @@
       zoomAnimTimer = null;
     }
     zoomAnimating = false;
+    sunDue = false;
+    stopBaseMotion();
+    viewJumping = false;
+    dropPicCanvas();
+    document.removeEventListener('visibilitychange', onPageVisible);
     if (resizeObserver) {
       resizeObserver.disconnect();
       resizeObserver = null;
@@ -1933,6 +2214,7 @@
   /** Снимок состояния для прибора проверки: что и где нарисовано в текущем кадре */
   function debugState() {
     if (!map) return null;
+    if (baseMoving) stopBaseMotion(); // в снимке — чёткий рисунок
     const dbg = { observer: null, sats: [], rings: [], line: null, landmark: null };
     render(dbg);
     const v = viewParams();
