@@ -327,7 +327,7 @@
         else showCardRecord(node, view.record, card.entry);
       }
       const note = view.note ? NOW_NOTES[view.note][ribbon ? 'ribbon' : 'card'] : '';
-      const freq = (name, f) => ribbon ? f.mhz : `${name} сейчас <b>${f.mhz}</b> (${f.shift} кГц)`;
+      const freq = (name, f) => ribbon ? `<b>${f.mhz}</b>` : `${name} сейчас <b>${f.mhz}</b> (${f.shift} кГц)`;
       setNowLine(node, 'phase', view.phase);
       setNowLine(node, 'rx', view.rx ? freq('RX', view.rx) : note);
       setNowLine(node, 'tx', view.tx ? freq('TX', view.tx) : '');
