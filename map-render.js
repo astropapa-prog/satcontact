@@ -274,23 +274,63 @@
     return featureFn(topology, obj);
   }
 
+  /**
+   * Кольца суши в долях мира. Кольцо, которое переходит через 180-й меридиан (Чукотка, остров Врангеля, Фиджи), в данных
+   * не разрезано: точки 180° и −180° рядом, а прямая между ними шла бы через весь мир. Такое кольцо разворачивается
+   * в сплошную полосу долгот и режется по краям карты; кольцо вокруг полюса (Антарктида) сначала замыкается по краю.
+   */
   function prepareLand(geo) {
     const rings = [];
+    function pushRing(x, y) {
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (let i = 0; i < x.length; i++) {
+        if (x[i] < minX) minX = x[i];
+        if (x[i] > maxX) maxX = x[i];
+        if (y[i] < minY) minY = y[i];
+        if (y[i] > maxY) maxY = y[i];
+      }
+      rings.push({ x, y, n: x.length, minX, maxX, minY, maxY });
+    }
     function addRing(coords) {
       const n = coords.length;
       if (n < 3) return;
       const x = new Float64Array(n), y = new Float64Array(n);
-      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      let turn = 0, crosses = false;   // turn — на сколько миров кольцо уже ушло от начала
       for (let i = 0; i < n; i++) {
-        const ux = Geo.lonToUnit(coords[i][0]);
-        const uy = Geo.latToUnit(coords[i][1]);
-        x[i] = ux; y[i] = uy;
-        if (ux < minX) minX = ux;
-        if (ux > maxX) maxX = ux;
-        if (uy < minY) minY = uy;
-        if (uy > maxY) maxY = uy;
+        const step = i ? coords[i][0] - coords[i - 1][0] : 0;
+        if (Math.abs(step) > 180) {
+          turn -= Math.sign(step);
+          crosses = true;
+        }
+        x[i] = Geo.lonToUnit(coords[i][0]) + turn;
+        y[i] = Geo.latToUnit(coords[i][1]);
       }
-      rings.push({ x, y, n, minX, maxX, minY, maxY });
+      if (crosses) cutByWorld(x, y, turn !== 0);
+      else pushRing(x, y);
+    }
+    function cutByWorld(x, y, aroundPole) {
+      const n = x.length;
+      const strip = [];
+      let minX = Infinity, maxX = -Infinity;
+      for (let i = 0; i < n; i++) {
+        strip.push(x[i], y[i]);
+        if (x[i] < minX) minX = x[i];
+        if (x[i] > maxX) maxX = x[i];
+      }
+      if (aroundPole) {
+        const edge = y[0] > 0.5 ? 1 : 0;
+        strip.push(x[n - 1], edge, x[0], edge);
+      }
+      for (let world = Math.floor(minX); world < maxX; world++) {
+        const part = Geo.clipPolygon(strip, world, 0, world + 1, 1);
+        if (part.length < 6) continue;
+        const px = new Float64Array(part.length / 2), py = new Float64Array(part.length / 2);
+        for (let i = 0; i < px.length; i++) {
+          px[i] = part[i * 2] - world;
+          py[i] = part[i * 2 + 1];
+        }
+        pushRing(px, py);
+      }
     }
     function addGeometry(g) {
       if (!g) return;
