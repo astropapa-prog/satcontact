@@ -309,8 +309,8 @@
 
   /**
    * Строки «сейчас» у карточек списка и ленты: частота с доплером для последнего известного места (GPS ради
-   * списка не включается) и место «Меридиана» на орбите. Место под строки занято всегда, поэтому карточка
-   * высоты не меняет и запомненная высота годится.
+   * списка не включается) и место «Меридиана» на орбите. Место под строки и под всё, что меняется вместе с местом
+   * на орбите (steadyHtml), занято всегда, поэтому карточка высоты не меняет и запомненная высота годится.
    */
   function refreshFreqNow(now) {
     const nodes = document.querySelectorAll('.has-now');
@@ -438,8 +438,8 @@
   }
 
   /* Части карточки, которые берутся из записи файла частот: у «Меридиана» они меняются вместе с местом на орбите. */
-  function txLineText(record) {
-    return record.txFreq ? `TX: ${record.txFreq.toFixed(3)} MHz` : '';
+  function txHtml(record) {
+    return `<span class="freq-card__tx">${record.txFreq ? escapeHtml(`TX: ${record.txFreq.toFixed(3)} MHz`) : ''}</span>`;
   }
 
   function isBrightBw(record) {
@@ -447,18 +447,31 @@
     return bwNum >= 6000 && bwNum <= 8000;
   }
 
-  function bwClass(record) {
-    return 'freq-card__bw ' + (isBrightBw(record) ? 'freq-card__bw--bright' : 'freq-card__bw--muted');
+  function bwHtml(record) {
+    const bwClass = isBrightBw(record) ? 'freq-card__bw--bright' : 'freq-card__bw--muted';
+    return `<span class="freq-card__bw ${bwClass}">${escapeHtml(record.bandwidthFormatted || '')}</span>`;
   }
 
   function badgesHtml(record) {
     const detectorBadge = record.detectorType
-      ? `<span class="badge badge--detector">${record.detectorType}</span>`
+      ? `<span class="badge badge--detector">${escapeHtml(record.detectorType)}</span>`
       : '';
-    return `
+    return `<div class="freq-card__badges">
             ${detectorBadge}
             <span class="badge badge--${record.status.class}">${record.status.emoji} ${record.status.label}</span>
-          `;
+          </div>`;
+  }
+
+  /**
+   * Часть карточки, которая у записей «Меридиана» может быть разной: передача есть или нет, статус длиннее или короче.
+   * Место держится сразу под все варианты: в той же ячейке лежат их невидимые двойники, и смена записи высоты карточки не
+   * меняет. Запись одна или варианты одинаковы — двойников нет.
+   */
+  function steadyHtml(records, partHtml) {
+    const variants = [...new Set(records.map(partHtml))];
+    if (variants.length === 1) return variants[0];
+    const twins = variants.map((html) => `<span class="steady__twin" aria-hidden="true">${html}</span>`).join('');
+    return `<span class="steady"><span class="steady__live">${partHtml(records[0])}</span>${twins}</span>`;
   }
 
   /**
@@ -475,12 +488,10 @@
   function showCardRecord(node, record, entry) {
     const shown = record || entryRecords(entry)[0];
     node.querySelector('.freq-card__rx').innerHTML = record ? escapeHtml(formatFreq(record.frequency)) : `${NO_FREQ_HTML} MHz`;
-    const tx = node.querySelector('.freq-card__tx');
-    if (tx) tx.textContent = txLineText(shown);
-    const bw = node.querySelector('.freq-card__bw');
-    bw.className = bwClass(shown);
-    bw.textContent = shown.bandwidthFormatted || '';
-    node.querySelector('.freq-card__badges').innerHTML = badgesHtml(shown);
+    // первый по порядку — видимый: двойники (steadyHtml) стоят после него
+    node.querySelector('.freq-card__tx').outerHTML = txHtml(shown);
+    node.querySelector('.freq-card__bw').outerHTML = bwHtml(shown);
+    node.querySelector('.freq-card__badges').outerHTML = badgesHtml(shown);
   }
 
   /**
@@ -516,7 +527,6 @@
     const record = records[0];
     const moving = !!freqNow && freqNow.isMoving(entry);
     const rxFreq = records.map((r) => formatFreq(r.frequency)).join(' ');
-    const txLine = txLineText(record);
     const noradIds = entry.noradIds || [];
     const noradHtml = noradIds.length > 0
       ? noradIds.map((id) => `<span class="freq-card__norad">NORAD ${escapeHtml(id)}<span class="tle-age" data-age-norad="${escapeHtml(id)}"></span></span>`).join(' ')
@@ -533,12 +543,12 @@
               : `<span class="freq-card__name">${lonSpanHtml(noradIds)}${name}</span>`}
             <div class="freq-card__freq-block">
               <span class="freq-card__rx">${escapeHtml(formatFreq(record.frequency))}</span>
-              ${txLine || entry.orbit ? `<span class="freq-card__tx">${escapeHtml(txLine)}</span>` : ''}
+              ${record.txFreq || entry.orbit ? steadyHtml(records, txHtml) : ''}
             </div>
           </div>
           <div class="freq-card__center">
             <span class="freq-card__transponder-label">транспондер</span>
-            <span class="${bwClass(record)}">${escapeHtml(record.bandwidthFormatted || '')}</span>
+            ${steadyHtml(records, bwHtml)}
           </div>
           <div class="freq-card__buttons">
             <button type="button" class="freq-card__action-btn" data-action="map">посмотреть на карте</button>
@@ -546,17 +556,18 @@
           </div>
         </div>${moving ? nowLinesHtml(entry) : ''}
         <div class="freq-card__footer">
-          <div class="freq-card__badges">${badgesHtml(record)}</div>
+          ${steadyHtml(records, badgesHtml)}
           ${noradHtml}
         </div>
       </article>
     `;
   }
 
+  /** Текст → разметка. Кавычки — тоже: текст стоит и в значениях атрибутов. */
   function escapeHtml(str) {
     const div = document.createElement('div');
     div.textContent = str;
-    return div.innerHTML;
+    return div.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
   /**
@@ -566,15 +577,15 @@
   function createRibbonCardHtml(entry) {
     const moving = !!freqNow && freqNow.isMoving(entry);
     return `
-      <article class="${ribbonClass(entryRecords(entry)[0], moving)}">${entry.orbit ? `
+      <article class="${ribbonClass(entry, entryRecords(entry)[0], moving)}">${entry.orbit ? `
         <div class="ribbon-card__phase" data-now="phase"></div>` : ''}
         <div class="ribbon-card__content">${ribbonContentHtml(entryRecords(entry)[0], moving)}</div>
       </article>
     `;
   }
 
-  function ribbonClass(record, moving) {
-    return `ribbon-card ${escapeHtml(record.status?.class || 'status-unknown')}${moving ? ' has-now' : ''}`;
+  function ribbonClass(entry, record, moving) {
+    return `ribbon-card ${escapeHtml(record.status?.class || 'status-unknown')}${moving ? ' has-now' : ''}${entry.orbit ? ' ribbon-card--orbit' : ''}`;
   }
 
   function ribbonContentHtml(record, moving, noFreq) {
@@ -595,7 +606,7 @@
 
   function showRibbonRecord(node, record, entry) {
     const shown = record || entryRecords(entry)[0];
-    node.className = ribbonClass(shown, true);
+    node.className = ribbonClass(entry, shown, true);
     node.querySelector('.ribbon-card__content').innerHTML = ribbonContentHtml(shown, true, !record);
   }
 

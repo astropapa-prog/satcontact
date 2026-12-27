@@ -468,6 +468,7 @@ body {
    — имя занимает столько строк, сколько с самой длинной долготой (невидимый двойник в той же ячейке);
    — у каждой строки «сейчас» своё место, занятое и тогда, когда она пуста. Шрифт этих строк ограничен шириной окна:
      строка помещается целиком и при крупном шрифте;
+   — под то, что у записей «Меридиана» может быть разным, — место самого большого варианта (.steady);
    — под возраст TLE — место самой длинной подписи, « · TLE 14 сут»: низ карточки не переносится со временем. */
 .freq-card__name--steady {
   display: grid;
@@ -501,6 +502,25 @@ body {
 
 .no-freq {
   white-space: nowrap;
+}
+
+/* Видимый вариант и невидимые двойники остальных — в одной ячейке: место занято под самый большой (app.js, steadyHtml) */
+.steady {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.steady > * {
+  grid-area: 1 / 1;
+}
+
+.steady__twin {
+  visibility: hidden;
+}
+
+.freq-card__center .steady > * {
+  display: flex;
+  justify-content: center;
 }
 
 .freq-card__now {
@@ -1077,6 +1097,10 @@ body {
 
 /* Движущийся спутник: под приёмом и передачей — частота на сейчас, сверху — место «Меридиана» на орбите.
    Место под строки занято и тогда, когда они пусты. */
+.ribbon-card.has-now {
+  min-width: 0;
+}
+
 .ribbon-card__side {
   display: flex;
   flex-direction: column;
@@ -1419,6 +1443,37 @@ body {
 
   .ribbon-card {
     flex-basis: 70%;
+  }
+}
+
+/* Низкое окно (телефон на боку): карте тесно, и лента не выше, чем без строк «сейчас», — частота на сейчас стоит рядом с
+   частотой, а место «Меридиана» на орбите — в том же ряду; его карточка в ленте одна и занимает её всю. */
+@media (min-width: 560px) and (max-height: 450px) {
+  .ribbon-card__side,
+  .ribbon-card__side:last-child {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 8px;
+  }
+
+  .ribbon-card__now,
+  .ribbon-card__phase {
+    height: auto;
+    line-height: 1;
+  }
+
+  .ribbon-card--orbit {
+    display: flex;
+    align-items: center;
+    flex-basis: 100%;
+  }
+
+  .ribbon-card--orbit .ribbon-card__content {
+    flex: 1;
+  }
+
+  .ribbon-card__phase {
+    margin: 0 0 0 16px;
   }
 }
 
