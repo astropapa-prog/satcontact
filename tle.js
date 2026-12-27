@@ -7,6 +7,7 @@
   'use strict';
 
   const TLE_URL = 'data/tle.txt';
+  const LIGHT_KM_S = 299792.458;
   let tleCache = null; // Map<noradId, { line1, line2, satrec }>
   let worker = null;
   let requestSeq = 0;
@@ -234,6 +235,83 @@
   }
 
   /**
+   * Доплер: как спутник движется относительно места прямо сейчас.
+   * factor — множитель: на приёме сейчас частота × factor, передавать сейчас — частота ÷ factor
+   * (спутник приближается — слушать выше, передавать ниже).
+   * @param {string} noradId
+   * @param {object} observer - { latitude, longitude, altitude? } в градусах и метрах
+   * @param {Date} [date]
+   * @returns {{ elevation: number, rangeRate: number, factor: number } | null} высота над горизонтом (градусы),
+   *   скорость изменения расстояния (км/с, сближение — меньше нуля), множитель; null — набора нет или расчёт не дал положения
+   */
+  function getDoppler(noradId, observer, date) {
+    const sat = window.satellite;
+    const tleData = tleCache && tleCache.get(String(noradId));
+    if (!tleData || !observer || !sat) return null;
+    const when = date || new Date();
+    let pv;
+    try {
+      pv = sat.propagate(tleData.satrec, when);
+    } catch (e) {
+      return null;
+    }
+    if (!pv || !pv.position || !pv.velocity) return null;
+    const gmst = sat.gstime(when);
+    const place = {
+      longitude: sat.degreesToRadians(observer.longitude),
+      latitude: sat.degreesToRadians(observer.latitude),
+      height: (observer.altitude != null ? observer.altitude : 0) / 1000 // км
+    };
+    const positionEcf = sat.eciToEcf(pv.position, gmst);
+    // скорость — в осях Земли, но относительно звёзд: вращение Земли dopplerFactor учитывает сама
+    const factor = sat.dopplerFactor(sat.geodeticToEcf(place), positionEcf, sat.eciToEcf(pv.velocity, gmst));
+    const elevation = sat.radiansToDegrees(sat.ecfToLookAngles(place, positionEcf).elevation);
+    if (!isFinite(factor) || !isFinite(elevation)) return null;
+    return { elevation: elevation, rangeRate: (1 - factor) * LIGHT_KM_S, factor: factor };
+  }
+
+  /**
+   * Место спутника на витке — для вытянутых орбит, где от него зависит частота. Виток считается от перигея до
+   * перигея, апогей — в его середине.
+   * @returns {{ fromPerigee: number, toPerigee: number, toApogee: number, apogeeLon: number } | null} минуты от
+   *   прошлого перигея и до следующего; минуты до апогея этого витка (апогей пройден — меньше нуля); долгота
+   *   подспутниковой точки в этом апогее. null — набора нет или расчёт не дал положения
+   */
+  function getOrbitPlace(noradId, date) {
+    const sat = window.satellite;
+    const tleData = tleCache && tleCache.get(String(noradId));
+    if (!tleData || !sat) return null;
+    const when = date || new Date();
+    let pv;
+    try {
+      pv = sat.propagate(tleData.satrec, when);
+    } catch (e) {
+      return null;
+    }
+    if (!pv || !pv.position || !pv.velocity) return null;
+    const p = pv.position;
+    const v = pv.velocity;
+    const mu = sat.constants.mu;
+    const r = Math.sqrt(p.x * p.x + p.y * p.y + p.z * p.z);
+    const axis = 1 / (2 / r - (v.x * v.x + v.y * v.y + v.z * v.z) / mu); // большая полуось, км
+    // e·cos E и e·sin E: из них — эксцентрическая аномалия E и средняя M (доля витка от перигея)
+    const eCosE = 1 - r / axis;
+    const eSinE = (p.x * v.x + p.y * v.y + p.z * v.z) / Math.sqrt(mu * axis);
+    let mean = Math.atan2(eSinE, eCosE) - eSinE;
+    if (mean < 0) mean += 2 * Math.PI;
+    const perMin = Math.sqrt(mu / (axis * axis * axis)) * 60; // рад/мин
+    const toApogee = (Math.PI - mean) / perMin;
+    const apogee = computeSubpoint(tleData, new Date(when.getTime() + toApogee * 60000));
+    if (!isFinite(toApogee) || !apogee) return null;
+    return {
+      fromPerigee: mean / perMin,
+      toPerigee: (2 * Math.PI - mean) / perMin,
+      toApogee: toApogee,
+      apogeeLon: apogee.lon
+    };
+  }
+
+  /**
    * Возраст набора TLE в сутках (от эпохи набора) или null, если набора нет
    */
   function getTleAgeDays(noradId, nowMs) {
@@ -395,6 +473,8 @@
     getLongitude,
     formatLongitude,
     isGeoLike,
+    getDoppler,
+    getOrbitPlace,
     getTleAgeDays,
     formatTleAge,
     parseCatalogNumber,

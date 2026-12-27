@@ -464,6 +464,76 @@ body {
   outline: none;
 }
 
+/* Карточка движущегося спутника (app.js, freq-now.js). Её высота не меняется, что бы ни показывали строки:
+   — имя занимает столько строк, сколько с самой длинной долготой (невидимый двойник в той же ячейке);
+   — у каждой строки «сейчас» своё место, занятое и тогда, когда она пуста. Шрифт этих строк ограничен шириной окна:
+     строка помещается целиком и при крупном шрифте;
+   — под возраст TLE — место самой длинной подписи, « · TLE 14 сут»: низ карточки не переносится со временем. */
+.freq-card__name--steady {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.freq-card__name--steady > * {
+  grid-area: 1 / 1;
+}
+
+.freq-card__name-size {
+  visibility: hidden;
+  font-style: normal;
+}
+
+.freq-card__name-size::before {
+  content: "-000.0°";
+  margin-right: 0.35em;
+  font-variant-numeric: tabular-nums;
+}
+
+.freq-card__name-size::after {
+  content: attr(data-name);
+}
+
+.freq-card.has-now .tle-age {
+  display: inline-block;
+  min-width: 13ch;
+  white-space: pre;
+}
+
+.no-freq {
+  white-space: nowrap;
+}
+
+.freq-card__now {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.freq-card__now-line {
+  height: 1.5em;
+  line-height: 1.5;
+  font-size: min(0.8125rem, 4.2vw);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+.freq-card__now-line b {
+  font-family: var(--font-mono);
+  font-size: 1.15em;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.freq-card__now-line--rx b {
+  color: #8ab8ea;
+}
+
+.freq-card__now-line--tx b,
+.freq-card__now-line--phase {
+  color: #d5e0ea;
+}
+
 /* Футер: NFM, чувствительность (без полосы), NORAD */
 .freq-card__footer {
   display: flex;
@@ -1003,6 +1073,37 @@ body {
 
 .ribbon-card__rx {
   color: #8ab8ea;
+}
+
+/* Движущийся спутник: под приёмом и передачей — частота на сейчас, сверху — место «Меридиана» на орбите.
+   Место под строки занято и тогда, когда они пусты. */
+.ribbon-card__side {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ribbon-card__side:last-child {
+  align-items: flex-end;
+}
+
+.ribbon-card__now,
+.ribbon-card__phase {
+  height: 1.4em;
+  line-height: 1.4;
+  font-size: min(0.75rem, 3.2vw);
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+.ribbon-card__now {
+  font-family: var(--font-mono);
+}
+
+.ribbon-card__phase {
+  margin: 8px 16px -6px;
+  text-align: center;
+  color: #d5e0ea;
 }
 
 

@@ -1,0 +1,17 @@
+{
+  "about": "Спутники, у которых частота зависит от места на орбите. Самих частот здесь нет: они берутся из Frequencies.xml, из записей, в названии которых есть слова из records. После правки этого файла поднимите CACHE_VERSION в sw.js и app.js: иначе у тех, кто уже открывал сайт, останется старая копия.",
+  "records": {
+    "rise": "VOSXOD EURASIA",
+    "apogee": "APOGEI EURASIA",
+    "america": "APOGEI AMERICA"
+  },
+  "aboutMinutes": "switchMin у спутника — за сколько минут до апогея над Евразией частота меняется с rise на apogee (оценка от 27.12.2026, наблюдением не проверена); transitionMin — ближе этого к смене карточка называет обе частоты; perigeeMin — ближе этого к перигею частоты нет.",
+  "transitionMin": 45,
+  "perigeeMin": 35,
+  "satellites": [
+    { "norad": "40296", "name": "MERIDIAN 7", "switchMin": 149 },
+    { "norad": "44453", "name": "MERIDIAN 8", "switchMin": 178 },
+    { "norad": "45254", "name": "MERIDIAN 9", "switchMin": 203 },
+    { "norad": "52145", "name": "MERIDIAN 10", "switchMin": 188 }
+  ]
+}

@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'satcontact-v36';
+const CACHE_VERSION = 'satcontact-v37';
 const RUNTIME_CACHE = 'satcontact-runtime';
 
 const PRECACHE_URLS = [
@@ -7,6 +7,7 @@ const PRECACHE_URLS = [
   'utils.js',
   'app.js',
   'tle.js',
+  'freq-now.js',
   'tle-worker.js',
   'gps-service.js',
   'tile-store.js',
@@ -24,6 +25,7 @@ const PRECACHE_URLS = [
   'lib/leaflet.js',
   'lib/leaflet.css',
   'data/Frequencies.xml',
+  'data/orbit-phases.json',
   'data/countries-50m.json',
   'data/map-sources.json',
   'data/tle.txt',

@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  const CACHE_VERSION = 'satcontact-v36';
+  const CACHE_VERSION = 'satcontact-v37';
 
   // Новая версия сайта (controllerchange) перезагружает страницу: сразу, если вкладка на экране, иначе при
   // возврате на неё. Пока открыт экран AR, перезагрузка ждёт выхода из него (closeArView): она сбросила бы
@@ -39,13 +39,23 @@
   const DATA_URL = 'data/Frequencies.xml';
   const GROUP_STORAGE_KEY = 'satcontact_selected_group';
   const DYNAMIC_LABELS_MS = 1000; // как часто пересчитывать долготу спутников по TLE
-  const TLE_WAIT_MS = 1500;       // сколько ждать TLE перед первой отрисовкой списка
+  const TLE_WAIT_MS = 1500;       // сколько ждать TLE и правило частот по орбите перед первой отрисовкой списка
   const TLE_OLD_DAYS = 14;        // набор старше — возраст выделяется цветом
   const TLE_RETRY_TICKS = 30;     // без TLE — повторять загрузку раз в столько тактов
   let dynamicLabelsTimer = null;
   let tleShown = false;
   let tleRetryTicks = 0;
   let currentGroupEntries = [];
+
+  // Строки «сейчас» — частота с доплером и место «Меридиана» на орбите (freq-now.js)
+  const freqNow = window.SatContactFreqNow;
+  const nowCards = new WeakMap();   // карточка списка или ленты со строками «сейчас» → { entry, record }
+  const NOW_NOTES = {               // вместо частоты: в карточке списка и, короче, в ленте на карте
+    place: { card: 'нет вашего места — откройте карту', ribbon: 'нет вашего места' },
+    below: { card: 'за горизонтом', ribbon: 'за горизонтом' },
+  };
+  // частоты сейчас нет; знаков столько же, сколько в частоте, и они не рвутся: строка переносится так же
+  const NO_FREQ_HTML = '<span class="no-freq">---.---</span>';
 
   // DOM elements
   let searchInput, cardList, emptyState, statusText, groupSelect;
@@ -256,12 +266,14 @@
 
   /**
    * Долгота спутников (по TLE, на этот момент) и возраст наборов TLE — во все места страницы,
-   * где они показаны: карточки, чипсы, заголовок карты. Вызывается раз в секунду и после перерисовки.
+   * где они показаны: карточки, чипсы, заголовок карты; строки «сейчас» — в карточки и ленту частот.
+   * Вызывается раз в секунду и после перерисовки.
    */
   function refreshDynamicLabels() {
+    const now = new Date();
+    refreshFreqNow(now);
     const tle = window.SatContactTle;
     if (!tle || !tle.getCache()) return;
-    const now = new Date();
     const nowMs = now.getTime();
 
     const lonText = {};
@@ -296,12 +308,50 @@
   }
 
   /**
+   * Строки «сейчас» у карточек списка и ленты: частота с доплером для последнего известного места (GPS ради
+   * списка не включается) и место «Меридиана» на орбите. Место под строки занято всегда, поэтому карточка
+   * высоты не меняет и запомненная высота годится.
+   */
+  function refreshFreqNow(now) {
+    const nodes = document.querySelectorAll('.has-now');
+    if (!nodes.length) return;
+    const place = window.SatContactGps ? window.SatContactGps.getCoords() : null;
+    nodes.forEach((node) => {
+      const card = nowCards.get(node);
+      if (!card) return;
+      const ribbon = node.classList.contains('ribbon-card');
+      const view = freqNow.describe(card.entry, place, now);
+      if (view.record !== card.record) {
+        card.record = view.record;
+        if (ribbon) showRibbonRecord(node, view.record, card.entry);
+        else showCardRecord(node, view.record, card.entry);
+      }
+      const note = view.note ? NOW_NOTES[view.note][ribbon ? 'ribbon' : 'card'] : '';
+      const freq = (name, f) => ribbon ? f.mhz : `${name} сейчас <b>${f.mhz}</b> (${f.shift} кГц)`;
+      setNowLine(node, 'phase', view.phase);
+      setNowLine(node, 'rx', view.rx ? freq('RX', view.rx) : note);
+      setNowLine(node, 'tx', view.tx ? freq('TX', view.tx) : '');
+    });
+  }
+
+  /** Карточка только что построена: если в ней есть строки «сейчас», запомнить, чью запись она показывает. */
+  function watchNow(node, entry) {
+    if (node.classList.contains('has-now')) nowCards.set(node, { entry, record: entryRecords(entry)[0] });
+  }
+
+  function setNowLine(node, part, html) {
+    const line = node.querySelector(`[data-now="${part}"]`);
+    if (line && line.innerHTML !== html) line.innerHTML = html;
+  }
+
+  /**
    * TLE появились (при старте или позже, когда вернулась сеть): чипсы встают по долготе,
    * подписи заполняются. Срабатывает один раз.
    */
   function onTleAvailable() {
     if (tleShown) return;
     tleShown = true;
+    addNowLines();
     renderFilterChips(currentGroupEntries);
     updateChipActiveStates();
     refreshDynamicLabels();
@@ -328,13 +378,18 @@
     }, DYNAMIC_LABELS_MS);
   }
 
+  /** Записи файла частот, из которых сделана карточка: у «Меридиана» их три, у остальных — одна, она сама. */
+  function entryRecords(entry) {
+    return entry.records || [entry];
+  }
+
   /**
    * Генерация уникальных полос пропускания (сортировка по возрастанию)
    */
   function getUniqueBandwidths(entries) {
     const seen = new Set();
     const list = [];
-    entries.forEach((e) => {
+    entries.flatMap(entryRecords).forEach((e) => {
       const bw = parseInt(e.filterBandwidth, 10);
       if (!isNaN(bw) && !seen.has(bw)) {
         seen.add(bw);
@@ -357,8 +412,8 @@
 
     return entries.filter((e) => {
       const matchSat = !hasSat || selectedFilters.satellites.has(e.cleanName);
-      const matchBw = !hasBw || selectedFilters.bandwidths.has(e.bandwidthFormatted);
-      const matchSens = !hasSens || selectedFilters.sensitivities.has(e.status.label);
+      const matchBw = !hasBw || entryRecords(e).some((r) => selectedFilters.bandwidths.has(r.bandwidthFormatted));
+      const matchSens = !hasSens || entryRecords(e).some((r) => selectedFilters.sensitivities.has(r.status.label));
       return matchSat && matchBw && matchSens;
     });
   }
@@ -371,62 +426,127 @@
     const digits = (freqInput || '').replace(/\D/g, '');
     if (!digits) return entries;
 
-    return entries.filter((e) => {
-      const rxDigits = String(e.frequency);
+    return entries.filter((e) => entryRecords(e).some((r) => {
+      const rxDigits = String(r.frequency);
       if (rxDigits.startsWith(digits)) return true;
-      if (e.txFreq != null) {
-        const txDigits = String(Math.round(e.txFreq * 1000));
+      if (r.txFreq != null) {
+        const txDigits = String(Math.round(r.txFreq * 1000));
         if (txDigits.startsWith(digits)) return true;
       }
       return false;
-    });
+    }));
+  }
+
+  /* Части карточки, которые берутся из записи файла частот: у «Меридиана» они меняются вместе с местом на орбите. */
+  function txLineText(record) {
+    return record.txFreq ? `TX: ${record.txFreq.toFixed(3)} MHz` : '';
+  }
+
+  function isBrightBw(record) {
+    const bwNum = parseInt(record.filterBandwidth, 10) || 0;
+    return bwNum >= 6000 && bwNum <= 8000;
+  }
+
+  function bwClass(record) {
+    return 'freq-card__bw ' + (isBrightBw(record) ? 'freq-card__bw--bright' : 'freq-card__bw--muted');
+  }
+
+  function badgesHtml(record) {
+    const detectorBadge = record.detectorType
+      ? `<span class="badge badge--detector">${record.detectorType}</span>`
+      : '';
+    return `
+            ${detectorBadge}
+            <span class="badge badge--${record.status.class}">${record.status.emoji} ${record.status.label}</span>
+          `;
   }
 
   /**
-   * Создание HTML карточки (4 зоны)
+   * Место под строки «сейчас» — под частотами, во всю ширину карточки. Оно занято всегда, и когда строк нет (спутник
+   * за горизонтом): карточка не меняет высоту, список не прыгает. Вписывает строки refreshFreqNow.
+   */
+  function nowLinesHtml(entry) {
+    const line = (part) => `<span class="freq-card__now-line freq-card__now-line--${part}" data-now="${part}"></span>`;
+    return `
+        <div class="freq-card__now">${entry.orbit ? line('phase') : ''}${line('rx')}${freqNow.hasTxNow(entry) ? line('tx') : ''}</div>`;
+  }
+
+  /** «Меридиан» перешёл на другую частоту: в карточке — данные другой записи. record — null: частоты нет. */
+  function showCardRecord(node, record, entry) {
+    const shown = record || entryRecords(entry)[0];
+    node.querySelector('.freq-card__rx').innerHTML = record ? escapeHtml(formatFreq(record.frequency)) : `${NO_FREQ_HTML} MHz`;
+    const tx = node.querySelector('.freq-card__tx');
+    if (tx) tx.textContent = txLineText(shown);
+    const bw = node.querySelector('.freq-card__bw');
+    bw.className = bwClass(shown);
+    bw.textContent = shown.bandwidthFormatted || '';
+    node.querySelector('.freq-card__badges').innerHTML = badgesHtml(shown);
+  }
+
+  /**
+   * TLE пришли, когда карточки уже построены: у движущихся спутников карточка — новая, со строками «сейчас».
+   */
+  function addNowLines() {
+    cardNodes.forEach((node, entry) => {
+      if (nowCards.has(node) || !freqNow || !freqNow.isMoving(entry)) return;
+      const fresh = buildCards([entry])[0];
+      if (node.parentNode) node.parentNode.replaceChild(fresh, node);
+      cardHeights.delete(node);
+      if (listPlace && listPlace.card === node) listPlace.card = fresh;
+    });
+  }
+
+  /** Построить карточки записей и запомнить их. */
+  function buildCards(entries) {
+    const box = document.createElement('div');
+    box.innerHTML = entries.map(createCardHtml).join('');
+    const nodes = Array.from(box.children);
+    nodes.forEach((node, i) => {
+      cardNodes.set(entries[i], node);
+      watchNow(node, entries[i]);
+    });
+    return nodes;
+  }
+
+  /**
+   * Создание HTML карточки (4 зоны и, у движущихся спутников, строки «сейчас»)
    */
   function createCardHtml(entry) {
-    const rxFreq = formatFreq(entry.frequency);
-    const txLine = entry.txFreq ? `TX: ${entry.txFreq.toFixed(3)} MHz` : '';
+    const records = entryRecords(entry);
+    const record = records[0];
+    const moving = !!freqNow && freqNow.isMoving(entry);
+    const rxFreq = records.map((r) => formatFreq(r.frequency)).join(' ');
+    const txLine = txLineText(record);
     const noradIds = entry.noradIds || [];
     const noradHtml = noradIds.length > 0
       ? noradIds.map((id) => `<span class="freq-card__norad">NORAD ${escapeHtml(id)}<span class="tle-age" data-age-norad="${escapeHtml(id)}"></span></span>`).join(' ')
       : '';
 
-    const statusBadge = `<span class="badge badge--${entry.status.class}">${entry.status.emoji} ${entry.status.label}</span>`;
-    const detectorBadge = entry.detectorType
-      ? `<span class="badge badge--detector">${entry.detectorType}</span>`
-      : '';
-
-    const bwNum = parseInt(entry.filterBandwidth, 10) || 0;
-    const bwBright = bwNum >= 6000 && bwNum <= 8000;
-    const bwClass = bwBright ? 'freq-card__bw--bright' : 'freq-card__bw--muted';
-    const bwFormatted = entry.bandwidthFormatted || '';
+    const name = escapeHtml(entry.cleanName || '—');
 
     return `
-      <article class="freq-card" data-norad="${noradIds.join(',')}" data-clean-name="${escapeHtml(entry.cleanName || '')}" data-searchable="${escapeHtml(entry.cleanName + ' ' + rxFreq + ' ' + noradIds.join(' '))}">
+      <article class="freq-card${moving ? ' has-now' : ''}" data-norad="${noradIds.join(',')}" data-clean-name="${escapeHtml(entry.cleanName || '')}" data-searchable="${escapeHtml(entry.cleanName + ' ' + rxFreq + ' ' + noradIds.join(' '))}">
         <div class="freq-card__main">
           <div class="freq-card__left">
-            <span class="freq-card__name">${lonSpanHtml(noradIds)}${escapeHtml(entry.cleanName || '—')}</span>
+            ${moving
+              ? `<span class="freq-card__name freq-card__name--steady"><span>${lonSpanHtml(noradIds)}<wbr>${name.replace(/\//g, '/<wbr>')}</span><i class="freq-card__name-size" data-name="${name.replace(/\//g, '/\u200b')}"><wbr></i></span>`
+              : `<span class="freq-card__name">${lonSpanHtml(noradIds)}${name}</span>`}
             <div class="freq-card__freq-block">
-              <span class="freq-card__rx">${escapeHtml(rxFreq)}</span>
-              ${txLine ? `<span class="freq-card__tx">${escapeHtml(txLine)}</span>` : ''}
+              <span class="freq-card__rx">${escapeHtml(formatFreq(record.frequency))}</span>
+              ${txLine || entry.orbit ? `<span class="freq-card__tx">${escapeHtml(txLine)}</span>` : ''}
             </div>
           </div>
           <div class="freq-card__center">
             <span class="freq-card__transponder-label">транспондер</span>
-            <span class="freq-card__bw ${bwClass}">${escapeHtml(bwFormatted)}</span>
+            <span class="${bwClass(record)}">${escapeHtml(record.bandwidthFormatted || '')}</span>
           </div>
           <div class="freq-card__buttons">
             <button type="button" class="freq-card__action-btn" data-action="map">посмотреть на карте</button>
             <button type="button" class="freq-card__action-btn" data-action="track">НАВЕСТИСЬ</button>
           </div>
-        </div>
+        </div>${moving ? nowLinesHtml(entry) : ''}
         <div class="freq-card__footer">
-          <div class="freq-card__badges">
-            ${detectorBadge}
-            ${statusBadge}
-          </div>
+          <div class="freq-card__badges">${badgesHtml(record)}</div>
           ${noradHtml}
         </div>
       </article>
@@ -439,23 +559,44 @@
     return div.innerHTML;
   }
 
+  /**
+   * Карточка ленты частот на карте. У движущегося спутника под приёмом и передачей — частота на сейчас, у
+   * «Меридиана» сверху — место на орбите; место под эти строки занято всегда, вписывает их refreshFreqNow.
+   */
   function createRibbonCardHtml(entry) {
-    const txText = entry.txFreq != null ? `${entry.txFreq.toFixed(3)}` : '—';
-    const rxText = formatFreq(entry.frequency).replace(' MHz', '');
-    const bwNum = parseInt(entry.filterBandwidth, 10) || 0;
-    const bwClass = bwNum >= 6000 && bwNum <= 8000 ? ' ribbon-card__bw--bright' : '';
-    const bwText = entry.bandwidthFormatted || '—';
-    const statusClass = entry.status?.class || 'status-unknown';
-
+    const moving = !!freqNow && freqNow.isMoving(entry);
     return `
-      <article class="ribbon-card ${escapeHtml(statusClass)}">
-        <div class="ribbon-card__content">
-          <span class="ribbon-card__rx">${escapeHtml(rxText)}</span>
-          <span class="ribbon-card__bw${bwClass}">${escapeHtml(bwText)}</span>
-          <span class="ribbon-card__tx">${escapeHtml(txText)}</span>
-        </div>
+      <article class="${ribbonClass(entryRecords(entry)[0], moving)}">${entry.orbit ? `
+        <div class="ribbon-card__phase" data-now="phase"></div>` : ''}
+        <div class="ribbon-card__content">${ribbonContentHtml(entryRecords(entry)[0], moving)}</div>
       </article>
     `;
+  }
+
+  function ribbonClass(record, moving) {
+    return `ribbon-card ${escapeHtml(record.status?.class || 'status-unknown')}${moving ? ' has-now' : ''}`;
+  }
+
+  function ribbonContentHtml(record, moving, noFreq) {
+    const txText = record.txFreq != null ? `${record.txFreq.toFixed(3)}` : '—';
+    const rxHtml = noFreq ? NO_FREQ_HTML : escapeHtml(formatFreq(record.frequency).replace(' MHz', ''));
+    const bwText = record.bandwidthFormatted || '—';
+    const rx = `<span class="ribbon-card__rx">${rxHtml}</span>`;
+    const tx = `<span class="ribbon-card__tx">${escapeHtml(txText)}</span>`;
+    const side = (html, part) => moving
+      ? `<span class="ribbon-card__side">${html}<span class="ribbon-card__now" data-now="${part}"></span></span>`
+      : html;
+    return `
+          ${side(rx, 'rx')}
+          <span class="ribbon-card__bw${isBrightBw(record) ? ' ribbon-card__bw--bright' : ''}">${escapeHtml(bwText)}</span>
+          ${side(tx, 'tx')}
+        `;
+  }
+
+  function showRibbonRecord(node, record, entry) {
+    const shown = record || entryRecords(entry)[0];
+    node.className = ribbonClass(shown, true);
+    node.querySelector('.ribbon-card__content').innerHTML = ribbonContentHtml(shown, true, !record);
   }
 
   function bindRibbonHorizontalScroll() {
@@ -551,6 +692,8 @@
 
     updateRibbonBottomOffset();
     mapFreqRibbon.innerHTML = `<div class="ribbon-scroll">${relatedEntries.map(createRibbonCardHtml).join('')}</div>`;
+    mapFreqRibbon.querySelectorAll('.ribbon-card').forEach((node, i) => watchNow(node, relatedEntries[i]));
+    refreshFreqNow(new Date());
     bindRibbonHorizontalScroll();
     mapFreqRibbon.classList.add('map-view__freq-ribbon--visible');
   }
@@ -575,11 +718,7 @@
     if (!cardList) return;
     rememberCardHeights();
     const fresh = entries.filter((entry) => !cardNodes.has(entry));
-    if (fresh.length) {
-      const box = document.createElement('div');
-      box.innerHTML = fresh.map(createCardHtml).join('');
-      Array.from(box.children).forEach((node, i) => cardNodes.set(fresh[i], node));
-    }
+    if (fresh.length) buildCards(fresh);
     const nodes = entries.map((entry) => cardNodes.get(entry));
     deferCards(nodes);
     const list = document.createDocumentFragment();
@@ -794,10 +933,11 @@
     var noradIdToName = {};
     var noradIdToFreq = {};
     filteredEntries.forEach(function (e) {
+      var record = e.orbit ? freqNow.describe(e, null, new Date()).record : e;
       (e.noradIds || []).forEach(function (nid) {
         if (!noradIdToName[nid]) noradIdToName[nid] = e.cleanName || e.name || nid;
-        if (!noradIdToFreq[nid] && e.frequency) {
-          noradIdToFreq[nid] = (e.frequency / 1e6).toFixed(3);
+        if (!noradIdToFreq[nid] && record && record.frequency) {
+          noradIdToFreq[nid] = (record.frequency / 1e6).toFixed(3);
         }
       });
     });
@@ -1169,15 +1309,20 @@
       return false;
     });
 
+    // Какая частота «Меридиана» на каком месте орбиты действует. Без правила в списке — записи как в файле частот.
+    let orbitRules = null;
+    const rulesReady = freqNow ? freqNow.loadRules().then((rules) => { orbitRules = rules; }) : null;
+
     try {
       const res = await fetch(DATA_URL);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const xmlText = await res.text();
-      allEntries = parseXml(xmlText);
-      filteredEntries = [...allEntries];
+      const entries = parseXml(xmlText);
 
-      // Коротко ждём TLE, чтобы чипсы сразу встали по долготе и не прыгали
-      await Promise.race([tleReady, new Promise((resolve) => setTimeout(resolve, TLE_WAIT_MS))]);
+      // Коротко ждём TLE, чтобы чипсы сразу встали по долготе и не прыгали, и правило частот по орбите
+      await Promise.race([Promise.all([tleReady, rulesReady]), new Promise((resolve) => setTimeout(resolve, TLE_WAIT_MS))]);
+      allEntries = freqNow ? freqNow.splitByOrbit(entries, orbitRules) : entries;
+      filteredEntries = [...allEntries];
 
       renderGroupSelect();
       bindControlPanel();
